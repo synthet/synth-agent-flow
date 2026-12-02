@@ -6,6 +6,7 @@ import { currentBranch, worktreeTop } from "../../core/paths.js";
 import { applyAction, branchFor, checkDod, claimTicket, submitTicket } from "../../core/service.js";
 import type { Action } from "../../core/states.js";
 import { currentHost, STATUSES, type Status } from "../../core/config.js";
+import { checkSnapshot } from "../../core/snapshot-check.js";
 import { initWorkspace } from "../../core/workspace.js";
 import { registerQuietly } from "../../core/registry.js";
 import type { DepKind, Verdict } from "../../core/types.js";
@@ -638,6 +639,32 @@ register(
       const file = ctx.positionals[0] ? path.resolve(ctx.cwd, ctx.positionals[0]) : ws.paths.snapshot;
       const res = ws.store.importSnapshot(readFileSync(file, "utf8"), ctx.actor);
       ctx.print(res, () => `inserted ${res.inserted}, updated ${res.updated}, skipped ${res.skipped}`);
+    },
+  },
+  {
+    name: "check-snapshot",
+    group: "data",
+    summary: "Lint a committed tickets.jsonl: duplicate ids and torn lines fail; expired claims warn",
+    usage: "check-snapshot [<file>]",
+    run(ctx) {
+      const file = path.resolve(ctx.cwd, ctx.positionals[0] ?? path.join(".agent-flow", "tickets.jsonl"));
+      let text: string;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch {
+        throw new FlowError("NOT_FOUND", `no snapshot at ${file}`);
+      }
+      const res = checkSnapshot(text, Date.now());
+      const row = (i: { line: number; id?: string; kind: string; detail: string }) => `  line ${i.line}${i.id ? ` ${i.id}` : ""}: ${i.kind} (${i.detail})`;
+      ctx.print({ file, ...res }, () =>
+        [
+          res.errors.length ? `${file}: ${res.errors.length} problem(s)` : `${file}: OK, ${res.tickets} ticket(s)`,
+          ...res.errors.map(row),
+          ...(res.warnings.length ? ["warnings:", ...res.warnings.map(row)] : []),
+          ...(res.errors.some((i) => i.kind === "duplicate_id") ? ["fix: agent-flow import && agent-flow export  (newer updated_at wins)"] : []),
+        ].join("\n"),
+      );
+      return res.errors.length ? 1 : 0;
     },
   },
   {
