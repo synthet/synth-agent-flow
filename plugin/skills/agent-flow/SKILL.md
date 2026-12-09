@@ -51,9 +51,11 @@ Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inje
     git checkout -- .agent-flow/tickets.jsonl
     git switch <default-branch>
     git fetch && git merge --ff-only origin/<default-branch>
+    agent-flow import .agent-flow/tickets.jsonl
     agent-flow export
     ```
-    The re-exported snapshot carries current ticket states. Commit it in a `chore(tracker)` PR, never straight to the default branch.
+    The re-exported snapshot carries current ticket states.
+    Import before the first tracker write whenever a pull, merge or branch switch changed `tickets.jsonl`, not only here. Before committing the snapshot, check that no ticket id in `git show HEAD:.agent-flow/tickets.jsonl` is missing from the working copy. Why: `export` writes only what this machine's `flow.db` holds, so tickets that arrived from another PC's merged PR vanish from the file without an error. Commit it in a `chore(tracker)` PR, never straight to the default branch.
     Keep the snapshot in **one open PR at a time**. Leave it out of the others and re-export after each merge. Why: GitHub's merge ignores the `merge=union` rule in `.gitattributes`, so two open PRs that both change `tickets.jsonl` conflict.
 
 ## Lifecycle at a glance
