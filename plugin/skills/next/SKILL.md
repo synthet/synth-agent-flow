@@ -1,5 +1,5 @@
 ---
-name: flow-next
+name: next
 description: Pick and claim the next agent-flow ticket, then set up its branch or worktree. Use when the user says "next ticket", "pick up work", "what should I do next", or when the loop asks for the next ticket. Only in projects with an `.agent-flow/` folder.
 argument-hint: "[ticket-id] [--label agent-ok] [--epic <id>]"
 capability: "claim next ready ticket"
@@ -10,15 +10,15 @@ output_schema: "Claimed ticket id, branch, acceptance criteria."
 risk_class: low
 ---
 
-# flow-next — claim the next ticket
+# task:next — claim the next ticket
 
 Arguments: `$ARGUMENTS`, either a ticket id or filters like `--label agent-ok --epic af-xxxx`.
 
 1. **Check what you already hold.** Run `agent-flow list --mine --status claimed,in_progress`.
-   If you hold a ticket, resume it with `flow-work` instead of claiming another.
+   If you hold a ticket, resume it with `task:work` instead of claiming another.
 2. **Look at the queue.** Run `agent-flow ready $ARGUMENTS`.
    - Empty → don't pick work on your own. If the user asked for specific work, file it first
-     (`agent-flow create "<title>" --ready --ac "<result>"` for a bug or chore, or `flow-plan` for a feature), then claim that ticket.
+     (`agent-flow create "<title>" --ready --ac "<result>"` for a bug or chore, or `task:plan` for a feature), then claim that ticket.
      Otherwise stop and report "ready queue empty".
    - Prefer the head of the queue unless the user named a ticket. The queue is already ordered: expedite lane, then priority, then age.
 3. **Claim it atomically.** Run `agent-flow claim <id> --json`, or `agent-flow claim --next $ARGUMENTS --json`.
@@ -32,4 +32,4 @@ Arguments: `$ARGUMENTS`, either a ticket id or filters like `--label agent-ok --
    - the scope paths,
    - the acceptance criteria,
    - any earlier handoff or review notes. A ticket that was rejected before has reviewer feedback; address it first.
-6. Report back: id, title, branch, and the acceptance criteria. Continue with the `flow-work` skill.
+6. Report back: id, title, branch, and the acceptance criteria. Continue with the `task:work` skill.

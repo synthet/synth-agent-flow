@@ -16,7 +16,7 @@ agent-flow is installed (Claude Code plugin, CLI, MCP for Codex, Gemini and Curs
 In any repo with `.agent-flow/`, the work an agent does for the user becomes a ticket. The agent claims it, records evidence and submits it, and a report shows where that isn't happening.
 
 ## Acceptance criteria
-- **AC-1**: WHEN the ready queue is empty THEN the context (session-start hook and `flow_context`) tells the agent not to pick work on its own, and to file the user's request as a ticket (`agent-flow create … --ready`, or `flow-plan` for a feature) before claiming it. The MCP overview, the `flow-next` skill and the framework provider doc say the same.
+- **AC-1**: WHEN the ready queue is empty THEN the context (session-start hook and `flow_context`) tells the agent not to pick work on its own, and to file the user's request as a ticket (`agent-flow create … --ready`, or `task:plan` for a feature) before claiming it. The MCP overview, the `task:next` skill and the framework provider doc say the same.
 - **AC-2**: WHEN an agent in a tracked repo makes a real commit (HEAD moved) or runs `gh pr create` while holding no claimed ticket THEN the post-tool hook adds a one-time reminder to create or claim a ticket and reference it in the PR. The hook never denies or allows.
 - **AC-3**: WHEN the nudge already fired in a session, or `hooks.untrackedNudge` is `false`, THEN the post-tool hook stays silent.
 - **AC-4**: WHEN `agent-flow adoption --root <dir> --since <window>` runs THEN it lists every child repo with a tracker, with tickets created, claimed and done in the window plus the commit count, and flags repos that have commits but no tickets. It is read-only and supports `--json`.

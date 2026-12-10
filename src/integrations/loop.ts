@@ -62,7 +62,7 @@ export interface RunLoopOptions extends LoopOptions {
 export function iterationPrompt(label: string | null, harness: "claude" | "codex"): string {
   const filter = label ? ` --label ${label}` : "";
   if (harness === "claude") {
-    return `/agent-flow:flow-next${filter}\nThen follow the flow-work and flow-complete skills for that one ticket. Stop after it is submitted (or blocked with a reason). Do not claim a second ticket.`;
+    return `/task:next${filter}\nThen follow the task:work and task:complete skills for that one ticket. Stop after it is submitted (or blocked with a reason). Do not claim a second ticket.`;
   }
   return [
     "You are working from the agent-flow tracker (CLI: agent-flow). Do exactly one ticket:",

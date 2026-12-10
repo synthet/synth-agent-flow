@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** the Claude Code plugin is now named `task`, and its skills drop the `flow-` prefix: `/task:next`, `/task:work`, `/task:plan`, `/task:status`, `/task:loop`, `/task:review`, `/task:land`, `/task:complete`, `/task:triage` and `/task:request-review`. The agents are `task:reviewer` and `task:planner`. The `agent-flow` rules skill keeps its name. This frees the `flow:` namespace for a stateless conversation-loop plugin. Reinstall as `task@synthet-agent-flow`. The MCP tools' prefix becomes `mcp__plugin_task_agent-flow__*`, so allowlists naming the old prefix need updating. `loop run` now prompts `/task:next`.
+
 ### Added
 - `agent-flow check-snapshot [<file>]`: a read-only lint for a committed `tickets.jsonl`, for CI or a pre-commit hook. A duplicate ticket id or a torn line exits 1; a `claimed` or `in_progress` ticket whose lease has run out is a warning. `merge=union` keeps both versions of a ticket that both sides of a merge changed, so the file can hold it twice until the next export.
 - `claims.home` (ADR 0002, step 1): with it set, a claim on any other host is refused with `NOT_CLAIM_HOME`, naming the claim home, so two PCs can no longer claim the same ticket. Heartbeat and release still work. The host is `AGENT_FLOW_HOST`, else `os.hostname()`, compared case-insensitively; `agent-flow where` shows it. `claims.transport` (`local` or `mailbox`) is validated; the mailbox transport comes in a later step.

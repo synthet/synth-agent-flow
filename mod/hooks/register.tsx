@@ -128,7 +128,7 @@ export const register: Register = on => {
             {t.last_handoff && <Text dimColor>handoff: {t.last_handoff}</Text>}
           </Box>
         ) : (
-          <Text dimColor>No ticket bound to this branch or session. /agent-flow:flow-next claims one.</Text>
+          <Text dimColor>No ticket bound to this branch or session. /task:next claims one.</Text>
         )}
         <Text bold>Ready next ({s.counts?.ready ?? 0})</Text>
         {(s.ready ?? []).length === 0 && <Text dimColor>queue empty</Text>}
@@ -154,7 +154,7 @@ export const register: Register = on => {
     if (!s || !s.initialized || s.error || (await read($, isBandHidden))) return next(e)
     const t = s.ticket
     let message: string | null = null
-    if (t?.status === 'review') message = `${t.id} is in review — a reviewer (not the owner) runs /agent-flow:flow-review`
+    if (t?.status === 'review') message = `${t.id} is in review — a reviewer (not the owner) runs /task:review`
     else if (t?.status === 'blocked') message = `${t.id} is blocked: ${t.blocked_reason ?? 'see ticket'}`
     else if ((s.counts?.needs_human ?? 0) > 0) message = `${s.counts!.needs_human} agent-flow ticket(s) need a human decision`
     if (!message) return next(e)

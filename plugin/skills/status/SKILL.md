@@ -1,5 +1,5 @@
 ---
-name: flow-status
+name: status
 description: Summarise the agent-flow board — what is in flight, blocked, waiting for review, ready next, and what needs a human. Use for "status", "where are we", "what's blocked", "standup". Only in projects with an `.agent-flow/` folder.
 capability: "board status report"
 side_effect_level: read_only
@@ -9,7 +9,7 @@ output_schema: "Short markdown status report."
 risk_class: low
 ---
 
-# flow-status — board summary
+# task:status — board summary
 
 1. Gather the data:
    - `agent-flow stats --json`

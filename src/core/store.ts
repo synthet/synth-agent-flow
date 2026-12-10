@@ -800,7 +800,7 @@ export class FlowStore {
           if (!this.config.allowSelfApprove && t.owner === actor && !force) {
             throw new FlowError("GATE_FAILED", "self-approval is disabled; another agent or a human must approve", {
               nextSteps: [
-                `get an independent review: the flow-request-review skill spawns the flow-reviewer subagent with \`agent-flow review ${id} --brief\` (MCP flow_review_brief)`,
+                `get an independent review: the task:request-review skill spawns the task:reviewer subagent with \`agent-flow review ${id} --brief\` (MCP flow_review_brief)`,
                 `or a multi-harness vote: agent-flow review ${id} --swarm`,
                 "or a human approves on the dashboard",
               ],
@@ -874,7 +874,7 @@ export class FlowStore {
     if (worked.length) {
       throw new FlowError("GATE_FAILED", `${actor} ${worked.join(", ")} ${t.id}, so it cannot be its reviewer; an independent reviewer must approve`, {
         details: { worked },
-        nextSteps: [`agent-flow review ${t.id} --brief  (hands a fresh reviewer identity to a subagent; skill flow-request-review)`],
+        nextSteps: [`agent-flow review ${t.id} --brief  (hands a fresh reviewer identity to a subagent; skill task:request-review)`],
       });
     }
     const last = new Map<string, { actor: string; verdict: string }>();

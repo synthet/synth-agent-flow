@@ -27,7 +27,7 @@ export function primeContext(
   if (ready.length === 0) {
     lines.push(
       "_Empty._ Don't pick work on your own. When the user asks for work, file it first: " +
-        '`agent-flow create "<title>" --ready --ac "<result>"` for a bug or chore, or follow `flow-plan` for a feature. Then claim it.',
+        '`agent-flow create "<title>" --ready --ac "<result>"` for a bug or chore, or follow `task:plan` for a feature. Then claim it.',
     );
   }
   for (const t of ready) lines.push(`- ${t.id} [${t.priority}/${t.lane}] ${t.title}${t.labels.length ? ` {${t.labels.join(", ")}}` : ""}`);

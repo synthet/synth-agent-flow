@@ -4,7 +4,7 @@
   "owner": { "name": "synthet" },
   "plugins": [
     {
-      "name": "agent-flow",
+      "name": "task",
       "source": "./plugin",
       "description": "Ticket lifecycle skills (next/work/complete/review/plan/loop), context + safety + loop hooks, reviewer/planner agents, and the agent-flow MCP server."
     },

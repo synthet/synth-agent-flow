@@ -52,7 +52,7 @@ describe("hooks", () => {
     expect(ctx).toContain("Don't pick work on your own");
     expect(ctx).toContain("When the user asks for work, file it first");
     expect(ctx).toContain('agent-flow create "<title>" --ready --ac "<result>"');
-    expect(ctx).toContain("flow-plan");
+    expect(ctx).toContain("task:plan");
     expect(ctx).not.toContain("do not invent work");
   });
 

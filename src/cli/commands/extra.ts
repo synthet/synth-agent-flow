@@ -252,7 +252,7 @@ register({
       return ctx.print(res, () => jevComment(res));
     }
     if (!bool(ctx.values.swarm)) {
-      throw new FlowError("INVALID_ARGUMENT", "pass --brief (independent subagent reviewer), --swarm or --jev; or follow the flow-review skill");
+      throw new FlowError("INVALID_ARGUMENT", "pass --brief (independent subagent reviewer), --swarm or --jev; or follow the task:review skill");
     }
     const { swarmReview } = await import("../../integrations/swarm.js");
     const ws = ctx.ws();
