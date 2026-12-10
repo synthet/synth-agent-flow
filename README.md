@@ -49,7 +49,7 @@ Then wire up your agent harness. Pick one:
 
 | Harness | How |
 |---|---|
-| Claude Code (recommended) | `/plugin marketplace add synthet/synthet-agent-flow`, then `/plugin install agent-flow@synthet-agent-flow` (and optionally `agent-flow-mod@synthet-agent-flow`) |
+| Claude Code (recommended) | `/plugin marketplace add synthet/synthet-agent-flow`, then `/plugin install task@synthet-agent-flow` (and optionally `agent-flow-mod@synthet-agent-flow`) |
 | Claude Code without the plugin | `agent-flow install --harness claude [--statusline]` writes the MCP server to `.mcp.json`, the hooks to `.claude/settings.json`, and a CLAUDE.md block |
 | Cursor | `agent-flow install --harness cursor` writes `.cursor/mcp.json` and a `.cursor/rules/agent-flow.mdc` rule |
 | Codex | `agent-flow install --harness codex` writes `~/.codex/config.toml` `[mcp_servers.agent-flow]` and an AGENTS.md block |

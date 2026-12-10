@@ -39,7 +39,7 @@ This plugin connects Claude Code to [agent-flow](https://github.com/synthet/synt
 3. Add the plugin:
    ```
    /plugin marketplace add synthet/synthet-agent-flow
-   /plugin install agent-flow@synthet-agent-flow
+   /plugin install task@synthet-agent-flow
    ```
 4. Optional status line (merge into `settings.json`): `{"statusLine": {"type": "command", "command": "agent-flow statusline"}}`.
 

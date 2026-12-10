@@ -800,7 +800,7 @@ export class FlowStore {
           if (!this.config.allowSelfApprove && t.owner === actor && !force) {
             throw new FlowError("GATE_FAILED", "self-approval is disabled; another agent or a human must approve", {
               nextSteps: [
-                `get an independent review: the task:request-review skill spawns the task:reviewer subagent with \`agent-flow review ${id} --brief\` (MCP flow_review_brief)`,
+                `get an independent review: the task:request-review skill (task-request-review outside Claude Code) spawns the task:reviewer subagent with \`agent-flow review ${id} --brief\` (MCP flow_review_brief)`,
                 `or a multi-harness vote: agent-flow review ${id} --swarm`,
                 "or a human approves on the dashboard",
               ],
