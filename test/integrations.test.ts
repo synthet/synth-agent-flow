@@ -12,7 +12,7 @@ import { attachNotifiers, flushOutbox } from "../src/integrations/notify.js";
 import { applyPrState, pushIssues, reconcile, renderTemplate, prBody, githubWebhookHandler } from "../src/integrations/github.js";
 import { swarmReview } from "../src/integrations/swarm.js";
 import { createWorktree, worktreePath } from "../src/integrations/worktree.js";
-import { runLoop, startLoop, stopLoop } from "../src/integrations/loop.js";
+import { iterationPrompt, runLoop, startLoop, stopLoop } from "../src/integrations/loop.js";
 import { applyEdits, planFramework, planInstall, rollback } from "../src/integrations/install.js";
 import { startServer } from "../src/server/http.js";
 import type { Runner } from "../src/integrations/exec.js";
@@ -647,5 +647,14 @@ describe("llm wiki export", () => {
     expect(existsSync(res.file)).toBe(true);
     expect(doneTicketIds(ws)).toEqual([id]);
     ws.close();
+  });
+});
+
+describe("loop iteration prompt", () => {
+  it("starts a Claude session with the task plugin's skills", () => {
+    const prompt = iterationPrompt("agent-ok", "claude");
+    expect(prompt.startsWith("/task:next --label agent-ok\n")).toBe(true);
+    expect(prompt).toContain("task:work and task:complete");
+    expect(prompt).not.toMatch(/flow-(next|work|complete)/);
   });
 });
