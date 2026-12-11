@@ -9,4 +9,4 @@ Spec: [spec.md](spec.md). Existing tickets `af-rtoxu` (init detects the default 
 | T-3 | `agent-flow adoption` cross-repo report | backend | `src/cli/commands/core.ts`, `src/core/`, `test/cli.test.ts` | - | AC-4 | `npm test -- cli` |
 | T-4 | Route the framework SDD commands to agent-flow (framework PR, then sync user-level copies) | docs | `synthet-code-framework/.claude/commands/{spec,plan,tasks,implement,test-and-fix,pr-ready}.md` | T-1 | AC-5 | framework CI green; `cmp` user-level copies |
 | T-5 | Retire the 4 legacy empty `.agent/backlog/items.md` files | chore | burstpick-re, jev-mcp, synthet-code-framework, zed | - | AC-6 | `agent-flow import-backlog --dry-run` shows 0 items; file gone on default branch |
-| T-6 | Remove duplicate `~/.claude/skills/flow-*`; refresh `~/.agents` and `~/.gemini` copies from `plugin/skills` | chore | user-level skill dirs | T-1 | AC-6 | one `flow-*` per harness; `cmp` with `plugin/skills` |
+| T-6 | Remove duplicate `~/.claude/skills/task-*`; refresh `~/.agents` and `~/.gemini` copies from `plugin/skills` | chore | user-level skill dirs | T-1 | AC-6 | one `task-*` per harness; `cmp` with `plugin/skills` |
