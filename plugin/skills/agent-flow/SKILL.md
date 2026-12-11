@@ -23,7 +23,7 @@ Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inje
    - Use Claude Code's own task list only for steps *inside* one ticket.
 2. **Pull, don't invent.** Take work from the ready queue (`agent-flow ready`).
    - When the user asks for work that has no ticket, file it first (`agent-flow create "<title>" --ready --ac "<result>"`, or
-     `flow-plan` for a feature), then claim it. Don't work untracked.
+     `task:plan` for a feature), then claim it. Don't work untracked.
    - If the queue is empty and the user asked for nothing specific, stop and ask the maintainer to promote or create tickets.
 3. **Claim before touching code.**
    - Claim with `agent-flow claim <id>` or `claim --next`. The claim is atomic and leased.
@@ -39,8 +39,8 @@ Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inje
    - `Unknown` never counts as a pass.
 8. **Handoff before you stop.** `agent-flow note <id> --handoff "<what changed · decisions and why · what's left · gotchas>"`.
    - If the hooks are installed, the Stop hook reminds you.
-9. **Never self-approve.** `submit` moves the ticket to review. An agent can approve only if it never worked on the ticket and recorded its own verdict on every criterion. To get your ticket approved, use the `flow-request-review` skill. Reviewers:
-   - an independent `flow-reviewer` subagent, given the brief from `agent-flow review <id> --brief` (MCP `flow_review_brief`),
+9. **Never self-approve.** `submit` moves the ticket to review. An agent can approve only if it never worked on the ticket and recorded its own verdict on every criterion. To get your ticket approved, use the `task:request-review` skill. Reviewers:
+   - an independent `task:reviewer` subagent, given the brief from `agent-flow review <id> --brief` (MCP `flow_review_brief`),
    - `agent-flow review <id> --swarm`,
    - or a human on the dashboard (`agent-flow serve`).
 
@@ -68,16 +68,16 @@ Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inje
 | First commit | `agent-flow start <id>` (automatic if the hooks are installed) |
 | Still working | `agent-flow heartbeat <id>` before the lease ends, or claim with `--lease <minutes>` (automatic if the hooks are installed) |
 | Stuck | `agent-flow block <id> --reason … --until …` |
-| Done | the `flow-complete` skill |
+| Done | the `task:complete` skill |
 | Give it back | `agent-flow release <id> --reason "<why it failed>"` |
 
 ## Related skills
-- `flow-next`, `flow-work`, `flow-complete` — the three steps for one ticket.
-- `flow-request-review` — get your own ticket approved by an independent reviewer subagent.
-- `flow-review` — review someone else's ticket.
-- `flow-plan` — spec → tasks → tickets.
-- `flow-loop` — capped autonomous run.
-- `flow-land` — end-of-session wrap-up.
+- `task:next`, `task:work`, `task:complete` — the three steps for one ticket.
+- `task:request-review` — get your own ticket approved by an independent reviewer subagent.
+- `task:review` — review someone else's ticket.
+- `task:plan` — spec → tasks → tickets.
+- `task:loop` — capped autonomous run.
+- `task:land` — end-of-session wrap-up.
 
 ## Cross-machine handoffs
 If the synthet-agent-mailbox `agent-mailbox` skill is available, publish blockers and handoffs there as well. agent-flow can also notify the mailbox automatically (`mailbox.enabled` in `.agent-flow/config.json`).

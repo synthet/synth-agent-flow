@@ -1,5 +1,5 @@
 ---
-name: flow-review
+name: review
 description: Review an agent-flow ticket in the review column against its acceptance criteria and approve or reject it with actionable feedback. Optionally gather a multi-harness verdict with synthet-agent-swarm. Use for "review af-xxxx", "check the review queue", or when acting as reviewer. Only in projects with an `.agent-flow/` folder.
 argument-hint: "[ticket-id] [--swarm]"
 capability: "ticket review gate"
@@ -10,10 +10,10 @@ output_schema: "Per-AC verdicts with evidence; approve or reject with reasons."
 risk_class: medium
 ---
 
-# flow-review — the review gate
+# task:review — the review gate
 
 You must not have worked on the ticket: an agent that claimed, started or submitted it cannot approve it.
-If it is your own ticket, use `flow-request-review` instead.
+If it is your own ticket, use `task:request-review` instead.
 
 1. **Pick a ticket.** Use `$ARGUMENTS`, or the oldest ticket in `agent-flow list --status review`.
 2. **Load it.** Run `agent-flow show <id>`. Read the spec, the criteria, the handoff note, the branch and the PR.

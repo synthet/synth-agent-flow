@@ -1,5 +1,5 @@
 ---
-name: flow-land
+name: land
 description: Land the plane at the end of a session — sync the tracker, push branches, write handoff notes for every ticket you hold, release what you won't finish, export the snapshot. Use when the user says "wrap up the session", "land the plane", "I'm done for today", or before context runs out. Only in projects with an `.agent-flow/` folder.
 capability: "end-of-session handoff"
 side_effect_level: local_write
@@ -9,7 +9,7 @@ output_schema: "Per-ticket state summary."
 risk_class: low
 ---
 
-# flow-land — leave a clean starting point
+# task:land — leave a clean starting point
 
 1. List what you hold: `agent-flow list --mine --status claimed,in_progress,review,blocked`.
 2. For each ticket still `claimed` or `in_progress`:

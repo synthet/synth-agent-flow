@@ -1,6 +1,6 @@
 ---
-name: flow-work
-description: Implement the claimed agent-flow ticket test-first against its acceptance criteria, recording evidence and filing discovered work. Use after flow-next, or when resuming a ticket you hold. Only in projects with an `.agent-flow/` folder.
+name: work
+description: Implement the claimed agent-flow ticket test-first against its acceptance criteria, recording evidence and filing discovered work. Use after task:next, or when resuming a ticket you hold. Only in projects with an `.agent-flow/` folder.
 argument-hint: "[ticket-id]"
 capability: "implement claimed ticket"
 side_effect_level: local_write
@@ -10,7 +10,7 @@ output_schema: "Changes made and AC evidence recorded on the ticket."
 risk_class: medium
 ---
 
-# flow-work — implement the ticket
+# task:work — implement the ticket
 
 Ticket: `$ARGUMENTS`. If no id is given, use the ticket bound to the current branch (`agent-flow show`).
 
@@ -30,4 +30,4 @@ Ticket: `$ARGUMENTS`. If no id is given, use the ticket bound to the current bra
    - If the discovered work blocks you, run `agent-flow dep add <id> <new-id>` and then `agent-flow block <id> --reason … --until …`.
 7. **Blocked by something outside your control** (credentials, a decision, another ticket):
    `agent-flow block <id> --reason "<why>" --until "<condition>"`. Then stop and say so.
-8. When every criterion has evidence, continue with `flow-complete`.
+8. When every criterion has evidence, continue with `task:complete`.

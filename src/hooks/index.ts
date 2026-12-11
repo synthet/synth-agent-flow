@@ -139,7 +139,7 @@ function sessionStart(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): 
   const lines = [res.text, "", `Your agent-flow actor id is \`${actor}\` (pass it as \`actor\` to flow_* MCP tools; the CLI picks it up from AGENT_FLOW_ACTOR).`];
   if (loop?.active) {
     lines.push(
-      `Autonomous loop is ACTIVE (max ${loop.max_tickets} tickets${loop.label ? `, label ${loop.label}` : ""}). Follow the flow-loop skill; ` +
+      `Autonomous loop is ACTIVE (max ${loop.max_tickets} tickets${loop.label ? `, label ${loop.label}` : ""}). Follow the task:loop skill; ` +
         "create .agent-flow/STOP to halt.",
     );
   }
@@ -326,15 +326,15 @@ function stop(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResu
 
   if (current && ["claimed", "in_progress"].includes(current.status)) {
     return block(
-      `Loop: ${current.id} is still ${current.status}. Finish it with the flow-complete skill (verify every AC with evidence, ` +
+      `Loop: ${current.id} is still ${current.status}. Finish it with the task:complete skill (verify every AC with evidence, ` +
         `run DoD, handoff note, submit), or block it with a reason if you cannot proceed. Tickets done this loop: ${submitted}/${loop.max_tickets}.`,
     );
   }
   const ready = ws.store.ready({ label: loop.label ?? undefined, limit: 5 });
   if (ready.length === 0) return finish("ready queue empty");
   return block(
-    `Loop: ${submitted}/${loop.max_tickets} tickets done. Next: run the flow-next skill (claim ${ready[0].id} "${ready[0].title}" or the queue head` +
-      `${loop.label ? ` with --label ${loop.label}` : ""}), then flow-work and flow-complete. Create .agent-flow/STOP to halt.`,
+    `Loop: ${submitted}/${loop.max_tickets} tickets done. Next: run the task:next skill (claim ${ready[0].id} "${ready[0].title}" or the queue head` +
+      `${loop.label ? ` with --label ${loop.label}` : ""}), then task:work and task:complete. Create .agent-flow/STOP to halt.`,
   );
 }
 

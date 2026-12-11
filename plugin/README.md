@@ -1,5 +1,7 @@
 # agent-flow — Claude Code plugin
 
+Install: `/plugin install task --marketplace synthet/synthet-agent-flow`. It was `agent-flow` before 0.3.0; uninstall that one first.
+
 This plugin connects Claude Code to [agent-flow](https://github.com/synthet/synthet-agent-flow), a tracker built for coding agents. The tracker gives agents:
 - a dependency-aware ready queue
 - atomic, leased claims
@@ -9,16 +11,16 @@ This plugin connects Claude Code to [agent-flow](https://github.com/synthet/synt
 
 ## What you get
 - **Skills**
-  - `/agent-flow:flow-next` claims the next ticket and sets up its branch or worktree.
-  - `/agent-flow:flow-work` implements test-first against the acceptance criteria.
-  - `/agent-flow:flow-complete` runs DoD, pushes, opens the PR, writes a handoff and submits.
-  - `/agent-flow:flow-request-review` gets your own ticket approved by an independent `flow-reviewer` subagent.
-  - `/agent-flow:flow-review` is the review gate (optionally with synthet-agent-swarm).
-  - `/agent-flow:flow-plan` turns a spec into tasks, then an epic and tickets.
-  - `/agent-flow:flow-loop` runs a capped autonomous loop.
-  - `/agent-flow:flow-land` wraps up a session.
-  - `/agent-flow:flow-status` summarises the board.
-  - `/agent-flow:flow-triage` finds stale tickets; an agent describes them, Jev decides flag/cancel/keep, cancels need approval.
+  - `/task:next` claims the next ticket and sets up its branch or worktree.
+  - `/task:work` implements test-first against the acceptance criteria.
+  - `/task:complete` runs DoD, pushes, opens the PR, writes a handoff and submits.
+  - `/task:request-review` gets your own ticket approved by an independent `task:reviewer` subagent.
+  - `/task:review` is the review gate (optionally with synthet-agent-swarm).
+  - `/task:plan` turns a spec into tasks, then an epic and tickets.
+  - `/task:loop` runs a capped autonomous loop.
+  - `/task:land` wraps up a session.
+  - `/task:status` summarises the board.
+  - `/task:triage` finds stale tickets; an agent describes them, Jev decides flag/cancel/keep, cancels need approval.
   - `agent-flow` holds the core rules and is model-invoked.
 - **Hooks**
   - SessionStart injects the ticket bound to your branch (spec, AC, last handoff) or the ready queue, and exports your actor id.
@@ -28,7 +30,7 @@ This plugin connects Claude Code to [agent-flow](https://github.com/synthet/synt
   - StopFailure halts the loop.
   - PreCompact and SessionEnd record transcript pointers.
   - TaskCompleted is an optional DoD gate.
-- **Agents**: `flow-reviewer` (independent AC verification under its own reviewer id; the `flow-request-review` skill spawns it with a brief) and `flow-planner` (spec → ticket graph).
+- **Agents**: `task:reviewer` (independent AC verification under its own reviewer id; the `task:request-review` skill spawns it with a brief) and `task:planner` (spec → ticket graph).
 - **MCP**: the `agent-flow` server with `flow_*` tools and `flow://workflow/overview`.
 
 ## Setup
@@ -37,7 +39,7 @@ This plugin connects Claude Code to [agent-flow](https://github.com/synthet/synt
 3. Add the plugin:
    ```
    /plugin marketplace add synthet/synthet-agent-flow
-   /plugin install agent-flow@synthet-agent-flow
+   /plugin install task@synthet-agent-flow
    ```
 4. Optional status line (merge into `settings.json`): `{"statusLine": {"type": "command", "command": "agent-flow statusline"}}`.
 

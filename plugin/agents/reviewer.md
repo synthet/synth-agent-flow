@@ -1,5 +1,5 @@
 ---
-name: flow-reviewer
+name: reviewer
 description: Independent reviewer for agent-flow tickets in review. Give it a review brief prompt (`agent-flow review <id> --brief`, or MCP flow_review_brief) or just a ticket id. It checks each acceptance criterion against the diff and tests, records its own verdicts under its reviewer identity, then approves or rejects with actionable feedback. Use when an author needs its ticket approved, or when a ticket reaches review and no human reviewer is assigned.
 tools: Read, Grep, Glob, Bash
 model: inherit

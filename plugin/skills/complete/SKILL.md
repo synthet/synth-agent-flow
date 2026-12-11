@@ -1,5 +1,5 @@
 ---
-name: flow-complete
+name: complete
 description: Finish an agent-flow ticket — run the Definition of Done, commit and push the branch, open a PR that references the ticket, write the handoff note and submit for review. Use when implementation is done or the user says "wrap up", "complete", "submit", "open the PR". Only in projects with an `.agent-flow/` folder.
 argument-hint: "[ticket-id]"
 capability: "complete ticket and submit for review"
@@ -10,7 +10,7 @@ output_schema: "PR URL, DoD summary, ticket now in review."
 risk_class: medium
 ---
 
-# flow-complete — submit for review
+# task:complete — submit for review
 
 1. **Check the acceptance criteria.** Run `agent-flow ac list <id>`.
    Every criterion should be `Verified` with evidence. Fix or record anything that isn't before going on.
@@ -32,6 +32,6 @@ risk_class: medium
 6. **Submit.** Run `agent-flow submit <id>`. It re-runs the DoD and moves the ticket to `review`.
    - `GATE_FAILED` tells you exactly what is missing. Fix it and submit again.
 7. **Get it reviewed.** Do **not** approve your own ticket; the tracker refuses it.
-   Use the `flow-request-review` skill. It gets a brief (`agent-flow review <id> --brief`) and hands it to an independent `flow-reviewer` subagent, which approves or rejects under its own reviewer identity.
+   Use the `task:request-review` skill. It gets a brief (`agent-flow review <id> --brief`) and hands it to an independent `task:reviewer` subagent, which approves or rejects under its own reviewer identity.
    The swarm (`agent-flow review <id> --swarm`) or a human on the dashboard can approve too.
 8. Report the PR URL, the reviewer's verdict and the ticket state.

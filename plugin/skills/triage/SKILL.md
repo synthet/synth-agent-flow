@@ -1,5 +1,5 @@
 ---
-name: flow-triage
+name: triage
 description: Find and resolve stale agent-flow tickets — backlog or ready work nobody touched, long-blocked or long-in-review tickets, claim churn — with a read-only agent describing each one and Jev deciding flag, cancel or keep. Use for "triage stale tickets", "clean up the backlog", "housekeeping tickets". Only in projects with an `.agent-flow/` folder (or a projects root holding several).
 capability: "stale ticket triage: scan snapshots, agent describes, Jev decides, gated apply"
 side_effect_level: local_write
@@ -9,7 +9,7 @@ output_schema: "plan.json and manifest-triage-*.json in a scratch folder; a tabl
 risk_class: medium
 ---
 
-# flow-triage — stale tickets
+# task:triage — stale tickets
 
 Implements the shared housekeeping protocol (synthet-code-framework `docs/housekeeping-protocol.md`). Keep the plan
 in a scratch folder, not in a repo.

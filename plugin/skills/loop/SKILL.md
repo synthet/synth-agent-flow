@@ -1,5 +1,5 @@
 ---
-name: flow-loop
+name: loop
 description: Start a capped autonomous next-ticket loop over agent-flow tickets labelled agent-ok — claim, implement, verify, submit, repeat — under an explicit run contract with budget and stop conditions. Only when the user explicitly asks to run autonomously. Only in projects with an `.agent-flow/` folder.
 argument-hint: "[--max 3] [--label agent-ok] [--outer]"
 disable-model-invocation: true
@@ -11,7 +11,7 @@ output_schema: "Run contract, then a per-ticket summary when the loop stops."
 risk_class: high
 ---
 
-# flow-loop — capped autonomous run
+# task:loop — capped autonomous run
 
 ## 1. Write the run contract first
 This follows the synthet-code-framework `autonomous-run-contract`. State it to the user and get a yes:
@@ -39,7 +39,7 @@ agent-flow loop run --max <N> --label agent-ok --max-turns 80
 This starts one headless `claude -p` session per ticket.
 
 ## 3. Per iteration
-`flow-next` → `flow-work` → `flow-complete`. One ticket at a time; WIP stays at 1.
+`task:next` → `task:work` → `task:complete`. One ticket at a time; WIP stays at 1.
 
 ## 4. Stopping
 - Halt: `touch .agent-flow/STOP`, or `agent-flow loop stop`.

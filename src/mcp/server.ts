@@ -453,7 +453,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       title: "Independent review brief",
       description:
         "You cannot approve a ticket you worked on. Call this for a ticket in review to get an independent reviewer: a fresh reviewer actor id " +
-        "and a complete review prompt. Pass `prompt` to a subagent (Claude Code: the agent-flow:flow-reviewer agent) or another harness; the reviewer " +
+        "and a complete review prompt. Pass `prompt` to a subagent (Claude Code: the task:reviewer agent) or another harness; the reviewer " +
         "records its own verdict on every criterion and approves or rejects using that actor. Records review.requested.",
       inputSchema: {
         id,

@@ -1,5 +1,5 @@
 ---
-name: flow-planner
+name: planner
 description: Decomposes a feature request or spec into agent-ready agent-flow tickets (one PR each) with scope, pattern files, testable acceptance criteria and dependency edges; produces a framework-format tasks.md and dry-runs the import. Use when planning an epic.
 tools: Read, Grep, Glob, Bash, Write
 model: inherit

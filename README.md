@@ -49,7 +49,7 @@ Then wire up your agent harness. Pick one:
 
 | Harness | How |
 |---|---|
-| Claude Code (recommended) | `/plugin marketplace add synthet/synthet-agent-flow`, then `/plugin install agent-flow@synthet-agent-flow` (and optionally `agent-flow-mod@synthet-agent-flow`) |
+| Claude Code (recommended) | `/plugin marketplace add synthet/synthet-agent-flow`, then `/plugin install task@synthet-agent-flow` (and optionally `agent-flow-mod@synthet-agent-flow`) |
 | Claude Code without the plugin | `agent-flow install --harness claude [--statusline]` writes the MCP server to `.mcp.json`, the hooks to `.claude/settings.json`, and a CLAUDE.md block |
 | Cursor | `agent-flow install --harness cursor` writes `.cursor/mcp.json` and a `.cursor/rules/agent-flow.mdc` rule |
 | Codex | `agent-flow install --harness codex` writes `~/.codex/config.toml` `[mcp_servers.agent-flow]` and an AGENTS.md block |
@@ -95,8 +95,8 @@ backlog ─promote─▶ ready ─claim─▶ claimed ─first commit─▶ in_p
 | `PostToolUse` | On the first real commit, moves the ticket from `claimed` to `in_progress`. Sends heartbeats and records the commit in the session row. If you commit or run `gh pr create` while holding no ticket, it reminds you once per session to create or claim one (`hooks.untrackedNudge`, on by default). |
 | `Stop` | Loop controller: keeps going while labelled ready work remains. Honours `stop_hook_active`, the ticket cap, the `.agent-flow/STOP` file and no-progress detection. Outside a loop it nudges once for a missing handoff. |
 | `StopFailure` / `PreCompact` / `SessionEnd` / `TaskCompleted` | `StopFailure` halts the loop on API errors. `PreCompact` and `SessionEnd` record transcript pointers (and flag a missing handoff). `TaskCompleted` is an optional DoD gate. |
-| Skills | `/agent-flow:flow-next`, `flow-work`, `flow-complete`, `flow-review`, `flow-plan`, `flow-loop`, `flow-land`, `flow-status`, `flow-triage`, plus the model-invoked `agent-flow` rules skill. |
-| Agents | `flow-reviewer` verifies AC independently. `flow-planner` turns a spec into a ticket graph. |
+| Skills | `/task:next`, `task:work`, `task:complete`, `task:review`, `task:plan`, `task:loop`, `task:land`, `task:status`, `task:triage`, plus the model-invoked `agent-flow` rules skill. |
+| Agents | `task:reviewer` verifies AC independently. `task:planner` turns a spec into a ticket graph. |
 | MCP | The `flow_*` tools (ready, claim, transition, ac, comment, …) and the `flow://workflow/overview` resource. |
 | Mod | `/flow-board` pane (ticket, AC checklist, ready queue), a band shown during review or when blocked, a status line entry, and toasts. |
 | Status line | `agent-flow statusline` prints `⚑ af-k3x9q · in_progress · lease 12m · AC 1/3 · ready 4`. |
@@ -145,7 +145,7 @@ Details: [docs/integrations.md](docs/integrations.md).
 
 ### Independent review
 
-An agent can't approve a ticket it worked on. The tracker approves an agent only if it never claimed, started or submitted the ticket, and only on `Verified` verdicts it recorded itself on every criterion. Humans approve on the owner's evidence. To get your own ticket approved, run `agent-flow review <id> --brief` (MCP `flow_review_brief`). It returns a fresh reviewer id and a complete review prompt. Hand the prompt to an independent subagent: in Claude Code that's the `agent-flow:flow-reviewer` agent, and the `flow-request-review` skill walks through it. The subagent checks the change and approves or rejects under that id. Set `independentReview: false` to approve on the owner's verdicts.
+An agent can't approve a ticket it worked on. The tracker approves an agent only if it never claimed, started or submitted the ticket, and only on `Verified` verdicts it recorded itself on every criterion. Humans approve on the owner's evidence. To get your own ticket approved, run `agent-flow review <id> --brief` (MCP `flow_review_brief`). It returns a fresh reviewer id and a complete review prompt. Hand the prompt to an independent subagent: in Claude Code that's the `task:reviewer` agent, and the `task:request-review` skill walks through it. The subagent checks the change and approves or rejects under that id. Set `independentReview: false` to approve on the owner's verdicts.
 
 ## Reference
 
