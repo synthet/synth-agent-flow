@@ -20,10 +20,11 @@ const RULES: Array<[RegExp, (...m: string[]) => string]> = [
   [new RegExp(`agent-flow promote ${ID}`, "g"), (_, id) => call("flow_transition", { id, action: "promote" })],
   [new RegExp(`agent-flow release ${ID}`, "g"), (_, id) => call("flow_release", { id })],
   [new RegExp(`agent-flow show ${ID}`, "g"), (_, id) => call("flow_get", { id })],
-  [/agent-flow list --status (\w+)/g, (_, status) => call("flow_list", { status: [status] })],
-  [/agent-flow list(?![\w-])/g, () => call("flow_list", {})],
-  [/agent-flow claim --next/g, () => call("flow_claim", { next: true })],
-  [/agent-flow ready(?![\w-])/g, () => call("flow_ready", {})],
+  // These stop where more CLI flags follow (`--mine`, `--label x`): the flow_* call would silently drop them, so the step stays CLI.
+  [/agent-flow list --status (\w+)(?![\w,-]| -)/g, (_, status) => call("flow_list", { status: [status] })],
+  [/agent-flow list(?![\w-]| -)/g, () => call("flow_list", {})],
+  [/agent-flow claim --next(?![\w-]| -)/g, () => call("flow_claim", { next: true })],
+  [/agent-flow ready(?![\w-]| -)/g, () => call("flow_ready", {})],
   [/or a human approves on the dashboard/g, () => 'or, only when the user has said they approve it: flow_human_action {"action":"approve", id, reason} (asks them in a dialog)'],
 ];
 

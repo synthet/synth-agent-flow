@@ -42,7 +42,7 @@ Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inje
 8. **Handoff before you stop.** `flow_comment {id, kind: "handoff", body}` [`agent-flow note <id> --handoff "<what changed · decisions and why · what's left · gotchas>"`].
    - If the hooks are installed, the Stop hook reminds you.
 9. **Never self-approve.** `submit` moves the ticket to review. An agent can approve only if it never worked on the ticket and recorded its own verdict on every criterion. To get your ticket approved, use the `task:request-review` skill. Reviewers:
-   - an independent `task:reviewer` subagent, given the brief from `agent-flow review <id> --brief` (MCP `flow_review_brief`),
+   - an independent `task:reviewer` subagent, given the brief from `flow_review_brief {id}` [`agent-flow review <id> --brief`],
    - `agent-flow review <id> --swarm`,
    - or a human on the dashboard (`agent-flow serve`),
    - or the user in this session, when they say they approve it: `flow_human_action {id, action: "approve", reason}` shows them a dialog.

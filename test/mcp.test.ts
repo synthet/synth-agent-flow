@@ -175,7 +175,15 @@ describe("mcp next steps name flow_* calls, not CLI commands", () => {
   });
 
   it("leaves steps with no MCP equivalent alone", () => {
-    for (const s of ["or a multi-harness vote: agent-flow review af-1 --swarm", "fix the failures, then submit again", "agent-flow config set claims.home <host>"]) {
+    for (const s of [
+      "or a multi-harness vote: agent-flow review af-1 --swarm",
+      "fix the failures, then submit again",
+      "agent-flow config set claims.home <host>",
+      "agent-flow list --mine",
+      "agent-flow ready --label agent-ok",
+      "agent-flow claim --next --label agent-ok",
+      "agent-flow list --status claimed,in_progress",
+    ]) {
       expect(mcpStep(s)).toBe(s);
     }
   });
