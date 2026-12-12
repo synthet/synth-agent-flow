@@ -1,5 +1,6 @@
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ElicitResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import path from "node:path";
 import { z } from "zod";
 import { LANES, PRIORITIES, STATUSES, TICKET_TYPES } from "../core/config.js";
@@ -7,9 +8,9 @@ import { primeContext } from "../core/context.js";
 import { FlowError, toFlowError } from "../core/errors.js";
 import { currentBranch } from "../core/paths.js";
 import { applyAction, claimTicket } from "../core/service.js";
-import type { Action } from "../core/states.js";
-import { actorKind } from "../core/store.js";
-import { openWorkspace, resolveActor, type Workspace } from "../core/workspace.js";
+import { canTransition, type Action } from "../core/states.js";
+import { actorKind, type HumanApproval } from "../core/store.js";
+import { localHuman, openWorkspace, resolveActor, type Workspace } from "../core/workspace.js";
 import { registerQuietly } from "../core/registry.js";
 import { applyPlan, buildPlan, type ImportFormat } from "../importers/index.js";
 import { WORKFLOW_OVERVIEW } from "./overview.js";
@@ -38,6 +39,7 @@ export const TOOL_NAMES = [
   "flow_import_tasks",
   "flow_review_jev",
   "flow_review_brief",
+  "flow_human_action",
 ] as const;
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -98,7 +100,9 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
   };
   const who = (a?: string) => {
     if (a && actorKind(a) !== "agent" && actorKind(defaultActor) === "agent") {
-      throw new FlowError("UNAUTHORIZED", `an agent session cannot act as ${a}`);
+      throw new FlowError("UNAUTHORIZED", `an agent session cannot act as ${a}`, {
+        nextSteps: ["to act with the user's authority, call flow_human_action: it asks the user in a dialog"],
+      });
     }
     return a ?? defaultActor;
   };
@@ -468,6 +472,84 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
     wrap(async (a) => {
       const { reviewBrief } = await import("../core/review.js");
       return reviewBrief(workspace(), a.id, who(a.actor), { harness: a.harness });
+    }),
+  );
+
+  // ───────────── the user's authority, asked for in a dialog ─────────────
+  /**
+   * Ask the user, through an MCP elicitation the client shows them and the model cannot answer, to approve one action.
+   * Fails closed: no elicitation capability, no answer, decline, cancel or an unticked box all refuse.
+   */
+  async function askUser(message: string): Promise<HumanApproval> {
+    if (!server.server.getClientCapabilities()?.elicitation) {
+      throw new FlowError("UNAUTHORIZED", "this MCP client cannot show the user a confirmation dialog (no elicitation support), so an agent cannot act with their authority here", {
+        nextSteps: ["the user approves on the dashboard (agent-flow serve)", "or the user runs the command in a terminal where AGENT_FLOW_ACTOR is not set"],
+      });
+    }
+    let res: { action: string; content?: Record<string, unknown> };
+    try {
+      res = await server.server.request(
+        {
+          method: "elicitation/create",
+          params: {
+            message,
+            requestedSchema: {
+              type: "object",
+              properties: { confirm: { type: "boolean", title: "I approve this", description: "Tick to let the agent do this as you", default: false } },
+              required: ["confirm"],
+            },
+          },
+        },
+        ElicitResultSchema,
+        { timeout: 15 * 60_000 },
+      );
+    } catch (err) {
+      throw new FlowError("UNAUTHORIZED", `the user was not asked or did not answer: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (res.action !== "accept" || res.content?.confirm !== true) {
+      throw new FlowError("UNAUTHORIZED", `the user did not approve (${res.action === "accept" ? "the box was left unticked" : res.action})`);
+    }
+    return { by: localHuman(), via: "mcp-elicitation" };
+  }
+
+  server.registerTool(
+    "flow_human_action",
+    {
+      title: "Act with the user's approval",
+      description:
+        "For what only the user may do: approve a ticket as them (also your own), close with force past the review gate, or set a status directly. " +
+        "The server shows the user a confirmation dialog and acts only if they tick it; you cannot answer it. The event keeps you as the actor and " +
+        "records who approved. Use this instead of asking the user to run agent-flow in a terminal.",
+      inputSchema: {
+        id,
+        action: z.enum(["approve", "close", "set_status"]),
+        reason: z.string().min(3).max(2000).describe("Why, in one or two sentences; shown to the user in the dialog"),
+        force: z.boolean().optional().describe("approve/close: skip the gates (unverified criteria, the review gate)"),
+        status: z.enum(STATUSES).optional().describe("set_status: the status to set"),
+        actor,
+      },
+      annotations: DESTRUCTIVE,
+    },
+    wrap(async (a) => {
+      const requester = who(a.actor);
+      const store = workspace().store;
+      if (a.action === "set_status" ? !a.status : a.status) throw new FlowError("INVALID_ARGUMENT", "status goes with action set_status, and only with it");
+      if (a.action === "set_status" && a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
+      const t = store.get(a.id);
+      // Don't ask the user for something the store will refuse anyway; the store still checks it.
+      if (a.action !== "set_status" && !canTransition(a.action, t.status)) {
+        throw new FlowError("INVALID_TRANSITION", `cannot ${a.action} ${t.id}: it is ${t.status}`, {
+          nextSteps: [`flow_human_action {"id":"${t.id}","action":"set_status","status":"done","reason":"…"} sets it directly`],
+        });
+      }
+      const what =
+        a.action === "set_status" ? `set ${t.id} to ${a.status}` : `${a.action}${a.force ? " (forced past the gates)" : ""} ${t.id}`;
+      const humanApproval =
+        actorKind(requester) === "agent"
+          ? await askUser(`${requester} asks to ${what} as you.\n${t.id} "${t.title}" is ${t.status}.\nAgent's reason: ${a.reason}`)
+          : undefined;
+      if (a.action === "set_status") return store.setStatusAdmin(t.id, a.status!, requester, a.reason, { humanApproval });
+      return store.transition(t.id, a.action, requester, { reason: a.reason, force: a.force, humanApproval });
     }),
   );
 

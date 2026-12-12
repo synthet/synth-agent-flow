@@ -27,6 +27,8 @@ backlog → ready → claimed → in_progress → review → done   (+ blocked, 
   criterion. For your own ticket, call \`flow_review_brief {id}\` and hand its \`prompt\` to a fresh subagent (Claude Code:
   task:reviewer); it acts with \`actor: <reviewer>\`. Swarm review or a human can approve too. Rejections send the ticket back;
   after \`maxAttempts\` rejections it escalates to **blocked + needs-human**.
+- What only the user may do (approve as them, close past the review gate with \`force\`, set a status) goes through
+  \`flow_human_action\`: the server asks the user in a dialog and acts only if they tick it. Don't ask them to run a command in a terminal.
 
 ## Discovered work
 \`flow_create {title, discovered_from:<current id>}\` — link it, don't silently expand scope.

@@ -51,6 +51,24 @@ export interface TransitionOptions {
   force?: boolean;
   /** Evidence that DoD passed (filled in by the caller that ran the commands). */
   dod?: { passed: boolean; summary: string };
+  /** The user approved this action for an agent (see HumanApproval). */
+  humanApproval?: HumanApproval;
+}
+
+/**
+ * A human's approval of one action an agent asked to take with their authority, collected by a surface the model cannot
+ * answer for (an MCP elicitation dialog). The agent stays the event's actor; the approval is recorded beside it.
+ */
+export interface HumanApproval {
+  by: string;
+  via: string;
+}
+
+/** A humanApproval counts only when a human gave it. */
+function checkedApproval(a: HumanApproval | undefined): HumanApproval | null {
+  if (!a) return null;
+  if (actorKind(a.by) !== "human") throw new FlowError("UNAUTHORIZED", `only a human can approve on a human's behalf, not ${a.by}`);
+  return a;
 }
 
 export type EventListener = (event: FlowEvent) => void;
@@ -745,7 +763,8 @@ export class FlowStore {
     if (!rule) throw new FlowError("INVALID_ARGUMENT", `unknown action ${action}`);
     return this.tx(() => {
       const t = this.get(id);
-      const privileged = actorKind(actor) !== "agent";
+      const approval = checkedApproval(opts.humanApproval);
+      const privileged = actorKind(actor) !== "agent" || !!approval;
       const force = !!opts.force && privileged;
       if (opts.force && !privileged) throw new FlowError("UNAUTHORIZED", "only human:/system: actors may --force");
       if (!canTransition(action, t.status)) {
@@ -766,6 +785,7 @@ export class FlowStore {
       let event = `ticket.${pastTense(action)}`;
       const payload: Record<string, unknown> = { from: t.status };
       if (opts.reason) payload.reason = opts.reason;
+      if (approval) Object.assign(payload, { approved_by: approval.by, via: approval.via, ...(opts.force ? { force: true } : {}) });
 
       switch (action) {
         case "start":
@@ -797,7 +817,7 @@ export class FlowStore {
           break;
         }
         case "approve": {
-          if (!this.config.allowSelfApprove && t.owner === actor && !force) {
+          if (!this.config.allowSelfApprove && t.owner === actor && !force && !approval) {
             throw new FlowError("GATE_FAILED", "self-approval is disabled; another agent or a human must approve", {
               nextSteps: [
                 `get an independent review: the task:request-review skill (task-request-review outside Claude Code) spawns the task:reviewer subagent with \`agent-flow review ${id} --brief\` (MCP flow_review_brief)`,
@@ -806,7 +826,8 @@ export class FlowStore {
               ],
             });
           }
-          if (this.config.independentReview && actorKind(actor) !== "human" && !force) this.checkIndependentReview(t, actor);
+          // A human approves on the owner's evidence, also when an agent asked them to.
+          if (this.config.independentReview && actorKind(actor) !== "human" && !approval && !force) this.checkIndependentReview(t, actor);
           const unverified = this.detail(id).acceptance.filter((a) => a.verdict !== "Verified");
           if (unverified.length && !force) {
             throw new FlowError("GATE_FAILED", `acceptance criteria not verified: ${unverified.map((a) => a.ac_id).join(", ")}`, {
@@ -949,8 +970,9 @@ export class FlowStore {
    * Administrative status override for migrations/imports (human: or system: actors only).
    * Bypasses the lifecycle table but is still fully audited.
    */
-  setStatusAdmin(id: string, status: Status, actor: string, reason: string): Ticket {
-    if (actorKind(actor) === "agent") throw new FlowError("UNAUTHORIZED", "only human:/system: actors may set status directly");
+  setStatusAdmin(id: string, status: Status, actor: string, reason: string, opts: { humanApproval?: HumanApproval } = {}): Ticket {
+    const approval = checkedApproval(opts.humanApproval);
+    if (actorKind(actor) === "agent" && !approval) throw new FlowError("UNAUTHORIZED", "only human:/system: actors may set status directly");
     if (!STATUSES.includes(status)) throw new FlowError("INVALID_ARGUMENT", `bad status ${status}`);
     return this.tx(() => {
       const t = this.get(id);
@@ -962,7 +984,7 @@ export class FlowStore {
            lease_until = NULL, updated_at = ?, version = version + 1 WHERE id = ?`,
         )
         .run(status, CLOSED.includes(status) ? now : null, clearOwner ? 1 : 0, now, id);
-      this.emit("ticket.status_set", actor, id, { from: t.status, to: status, reason });
+      this.emit("ticket.status_set", actor, id, { from: t.status, to: status, reason, ...(approval ? { approved_by: approval.by, via: approval.via } : {}) });
       this.recomputeParent(id, actor);
       return this.get(id);
     });

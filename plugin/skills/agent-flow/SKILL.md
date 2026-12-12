@@ -44,11 +44,13 @@ Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inje
 9. **Never self-approve.** `submit` moves the ticket to review. An agent can approve only if it never worked on the ticket and recorded its own verdict on every criterion. To get your ticket approved, use the `task:request-review` skill. Reviewers:
    - an independent `task:reviewer` subagent, given the brief from `agent-flow review <id> --brief` (MCP `flow_review_brief`),
    - `agent-flow review <id> --swarm`,
-   - or a human on the dashboard (`agent-flow serve`).
+   - or a human on the dashboard (`agent-flow serve`),
+   - or the user in this session, when they say they approve it: `flow_human_action {id, action: "approve", reason}` shows them a dialog.
 
    Never run `approve` on your own ticket, not even to show that the gate refuses it; cite the gate's test instead. Spawn a reviewer for your own ticket only when the user has asked for one. An approval you arranged for your own work is what the gate exists to stop.
-10. **PRs reference the ticket.** Put `Refs <id>` in the PR body, plus `Closes #<n>` if the ticket is mirrored to a GitHub issue.
-11. **After a merge, regenerate the snapshot; don't commit it.** `.agent-flow/tickets.jsonl` is derived from the database, which is the truth. If the hooks are installed, they and the dashboard's lease reaper rewrite it after your last commit, so after a squash merge it is usually dirty and blocks `git switch`:
+10. **The user's authority, without a terminal.** Approving as the user, closing past the review gate (`force`) and setting a status directly are human-only. Over MCP, call `flow_human_action {id, action: "approve" | "close" | "set_status", reason, force?, status?}`. The server shows the user a confirmation dialog that you cannot answer, and acts only if they tick it; the event keeps you as the actor and records their approval. Don't ask the user to run `agent-flow` in another shell for these: a `!` command inherits your actor and is refused too. Without the MCP, the user approves on the dashboard.
+11. **PRs reference the ticket.** Put `Refs <id>` in the PR body, plus `Closes #<n>` if the ticket is mirrored to a GitHub issue.
+12. **After a merge, regenerate the snapshot; don't commit it.** `.agent-flow/tickets.jsonl` is derived from the database, which is the truth. If the hooks are installed, they and the dashboard's lease reaper rewrite it after your last commit, so after a squash merge it is usually dirty and blocks `git switch`:
     ```
     git checkout -- .agent-flow/tickets.jsonl
     git switch <default-branch>
