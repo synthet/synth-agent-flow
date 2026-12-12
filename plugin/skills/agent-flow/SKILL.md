@@ -13,31 +13,33 @@ risk_class: low
 
 The tracker lives in `.agent-flow/`. `flow.db` holds live state and is shared by every worktree. `tickets.jsonl` is the committed snapshot.
 You can drive it two ways, and they behave the same:
-- the MCP tools `flow_*`. Read `flow://workflow/overview` once if it isn't in context.
-- the CLI `agent-flow` (alias `af`). Add `--json` for machine-readable output.
+- the MCP tools `flow_*`. **Prefer these when they are connected**, and call them yourself. Read `flow://workflow/overview` once if it isn't in context. Their errors name the next `flow_*` call to make.
+- the CLI `agent-flow` (alias `af`), shown in brackets below. Add `--json` for machine-readable output. Use it for sessions without the MCP and for commands with no MCP tool (`dod`, `worktree`, `export`, `github`, `serve`).
+
+Don't ask the user to run tracker commands in another shell: make the call yourself.
 
 Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inject it at session start and the CLI reads it from `AGENT_FLOW_ACTOR`. Without the hooks, pass `--actor <harness>:<short-id>` to every CLI call, because the CLI otherwise acts as `human:<user>`. The MCP server sets its own actor, and it refuses `human:` and `system:` actors from an agent.
 
 ## Rules
 1. **The tracker is the source of truth.** Never keep work in TODO.md files, checklists in chat, or code comments.
    - Use Claude Code's own task list only for steps *inside* one ticket.
-2. **Pull, don't invent.** Take work from the ready queue (`agent-flow ready`).
-   - When the user asks for work that has no ticket, file it first (`agent-flow create "<title>" --ready --ac "<result>"`, or
+2. **Pull, don't invent.** Take work from the ready queue (`flow_ready` [`agent-flow ready`]).
+   - When the user asks for work that has no ticket, file it first (`flow_create {title, acceptance, ready: true}` [`agent-flow create "<title>" --ready --ac "<result>"`], or
      `task:plan` for a feature), then claim it. Don't work untracked.
    - If the queue is empty and the user asked for nothing specific, stop and ask the maintainer to promote or create tickets.
 3. **Claim before touching code.**
-   - Claim with `agent-flow claim <id>` or `claim --next`. The claim is atomic and leased.
+   - Claim with `flow_claim {id}` or `flow_claim {next: true}` [`agent-flow claim <id>` or `claim --next`]. The claim is atomic and leased.
    - `CLAIM_CONFLICT` means someone else won; pick again.
    - `WIP_LIMIT` means finish or release what you hold.
 4. **One ticket = one branch = one PR.** Use the branch the claim returns (`af/<id>-<slug>`).
    - With several agents in parallel, use `agent-flow worktree create <id>`.
 5. **Scope discipline.** Found something else (a bug, a refactor, a missing test)? File it and keep going:
-   `agent-flow create "<title>" --discovered-from <current-id> --body "<what/where/why>"`.
-6. **Block loudly.** The moment progress stops, run `agent-flow block <id> --reason "<why>" --until "<unblock condition>"`.
+   `flow_create {title, body, discovered_from: <current-id>}` [`agent-flow create "<title>" --discovered-from <current-id> --body "<what/where/why>"`].
+6. **Block loudly.** The moment progress stops: `flow_transition {id, action: "block", reason, unblock_condition}` [`agent-flow block <id> --reason "<why>" --until "<unblock condition>"`].
 7. **Evidence, not vibes.** Every acceptance criterion gets a verdict with evidence:
-   `agent-flow ac verify <id> AC-n --evidence "<test output / command / file:line>"`.
+   `flow_ac {id, op: "verify", ac_id: "AC-n", verdict: "Verified", evidence}` [`agent-flow ac verify <id> AC-n --evidence "<test output / command / file:line>"`].
    - `Unknown` never counts as a pass.
-8. **Handoff before you stop.** `agent-flow note <id> --handoff "<what changed · decisions and why · what's left · gotchas>"`.
+8. **Handoff before you stop.** `flow_comment {id, kind: "handoff", body}` [`agent-flow note <id> --handoff "<what changed · decisions and why · what's left · gotchas>"`].
    - If the hooks are installed, the Stop hook reminds you.
 9. **Never self-approve.** `submit` moves the ticket to review. An agent can approve only if it never worked on the ticket and recorded its own verdict on every criterion. To get your ticket approved, use the `task:request-review` skill. Reviewers:
    - an independent `task:reviewer` subagent, given the brief from `agent-flow review <id> --brief` (MCP `flow_review_brief`),
@@ -61,15 +63,15 @@ Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inje
 ## Lifecycle at a glance
 `backlog → ready → claimed → in_progress → review → done` (plus `blocked`, `cancelled`).
 
-| Situation | Command |
-|---|---|
-| What's next? | `agent-flow ready` · `agent-flow prime` |
-| Take it | `agent-flow claim --next [--label agent-ok]` |
-| First commit | `agent-flow start <id>` (automatic if the hooks are installed) |
-| Still working | `agent-flow heartbeat <id>` before the lease ends, or claim with `--lease <minutes>` (automatic if the hooks are installed) |
-| Stuck | `agent-flow block <id> --reason … --until …` |
-| Done | the `task:complete` skill |
-| Give it back | `agent-flow release <id> --reason "<why it failed>"` |
+| Situation | MCP | CLI |
+|---|---|---|
+| What's next? | `flow_ready` · `flow_context` | `agent-flow ready` · `agent-flow prime` |
+| Take it | `flow_claim {next: true, label?}` | `agent-flow claim --next [--label agent-ok]` |
+| First commit | `flow_transition {id, action: "start"}` | `agent-flow start <id>` (automatic if the hooks are installed) |
+| Still working | `flow_heartbeat {id}`, or claim with `lease_minutes` | `agent-flow heartbeat <id>`, or claim with `--lease <minutes>` (automatic if the hooks are installed) |
+| Stuck | `flow_transition {id, action: "block", reason, unblock_condition}` | `agent-flow block <id> --reason … --until …` |
+| Done | the `task:complete` skill | |
+| Give it back | `flow_release {id, reason}` | `agent-flow release <id> --reason "<why it failed>"` |
 
 ## Related skills
 - `task:next`, `task:work`, `task:complete` — the three steps for one ticket.

@@ -241,7 +241,8 @@ function untrackedNudge(ws: Workspace, input: HookInput, cwd: string, actor: str
       hookEventName: "PostToolUse",
       additionalContext:
         "agent-flow: this repo is tracked but you hold no ticket. Create or claim one " +
-        '(`agent-flow create "<title>" --ready --ac "<result>"`, then `agent-flow claim <id>`), and put `Refs <id>` in the PR body.',
+        "(MCP: `flow_create {title, acceptance, ready: true}`, then `flow_claim {id}`; " +
+        'CLI: `agent-flow create "<title>" --ready --ac "<result>"`, then `agent-flow claim <id>`), and put `Refs <id>` in the PR body.',
     },
   });
 }

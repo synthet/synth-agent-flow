@@ -27,14 +27,17 @@ export function primeContext(
   if (ready.length === 0) {
     lines.push(
       "_Empty._ Don't pick work on your own. When the user asks for work, file it first: " +
-        '`agent-flow create "<title>" --ready --ac "<result>"` for a bug or chore, or follow the `task:plan` skill (`task-plan` outside Claude Code) for a feature. Then claim it.',
+        '`flow_create {title, acceptance, ready: true}` (CLI: `agent-flow create "<title>" --ready --ac "<result>"`) for a bug or chore, ' +
+          "or follow the `task:plan` skill (`task-plan` outside Claude Code) for a feature. Then claim it.",
     );
   }
   for (const t of ready) lines.push(`- ${t.id} [${t.priority}/${t.lane}] ${t.title}${t.labels.length ? ` {${t.labels.join(", ")}}` : ""}`);
   lines.push(
     "",
-    "Workflow: `agent-flow claim --next` → work on branch from `agent-flow branch <id>` → verify AC (`agent-flow ac verify`) →",
-    "`agent-flow note <id> --handoff \"...\"` → `agent-flow submit <id>`. File discovered work with `agent-flow create --discovered-from <id>`.",
+    "Workflow, with the agent-flow MCP tools (call them yourself; the CLI form follows each, for sessions without the MCP):",
+    "`flow_claim {next: true}` (`agent-flow claim --next`) → work on the `branch` it returns → `flow_ac {op: \"verify\"}` (`agent-flow ac verify`) →",
+    "`flow_comment {kind: \"handoff\"}` (`agent-flow note <id> --handoff`) → `flow_transition {action: \"submit\"}` (`agent-flow submit <id>`).",
+    "File discovered work with `flow_create {discovered_from: <id>}` (`agent-flow create --discovered-from <id>`).",
     "Never track work in TODO.md files.",
   );
   let text = lines.join("\n");
