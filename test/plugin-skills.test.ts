@@ -23,3 +23,16 @@ describe("plugin skills at user level", () => {
     }
   });
 });
+
+describe("retro skill", () => {
+  const retro = skills.find((s) => s.name === "retro");
+
+  it("asks once before any tracker write", () => {
+    expect(retro).toBeDefined();
+    const ask = retro!.text.indexOf("## 4. Ask once");
+    expect(ask).toBeGreaterThan(0);
+    const before = retro!.text.slice(0, ask);
+    const writes = /agent-flow\s+(create|edit|ac\s+(add|verify)|dep\s+(add|rm)|comment|note|block|unblock|cancel|claim|release|start|submit|approve|reject|close|reopen|promote|demote|import)\b/;
+    expect(before).not.toMatch(writes);
+  });
+});
