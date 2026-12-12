@@ -169,6 +169,9 @@ describe("hooks", () => {
     expect(first.hookSpecificOutput.hookEventName).toBe("PostToolUse");
     expect(first.hookSpecificOutput.additionalContext).toContain("you hold no ticket");
     expect(first.hookSpecificOutput.additionalContext).toContain("Refs <id>");
+    // MCP first, CLI as the fallback.
+    expect(first.hookSpecificOutput.additionalContext).toContain("MCP: `flow_create {title, acceptance, ready: true}`, then `flow_claim {id}`");
+    expect(first.hookSpecificOutput.additionalContext).toContain('CLI: `agent-flow create "<title>" --ready --ac "<result>"`');
     expect(first.hookSpecificOutput.permissionDecision).toBeUndefined();
     // Once per session: a second untracked commit stays silent.
     expect(await commit("b.txt")).toEqual({});

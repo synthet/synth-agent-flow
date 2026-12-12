@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createFlowMcpServer, TOOL_NAMES } from "../src/mcp/server.js";
+import { mcpStep } from "../src/mcp/steps.js";
+import { primeContext } from "../src/core/context.js";
 import { defaultConfig } from "../src/core/config.js";
 import { FlowStore } from "../src/core/store.js";
 import { flowPaths } from "../src/core/paths.js";
@@ -150,4 +152,60 @@ describe("mcp server", () => {
     expect(JSON.parse(claim.content[0].text)).toMatchObject({ id, owner: "claude:stdio", status: "claimed" });
     await client.close();
   }, 30000);
+});
+
+describe("mcp next steps name flow_* calls, not CLI commands", () => {
+  it.each([
+    ["agent-flow submit af-1  # or: agent-flow release af-1", 'flow_transition {"id":"af-1","action":"submit"}  # or: flow_release {"id":"af-1"}'],
+    ['agent-flow note af-1 --handoff "..."', 'flow_comment {"id":"af-1","kind":"handoff","body":"..."}'],
+    [
+      'agent-flow ac verify af-1 AC-2 --verdict Verified --evidence "<what you ran or read>" --actor claude:r',
+      'flow_ac {"id":"af-1","op":"verify","ac_id":"AC-2","verdict":"Verified","evidence":"<what you ran or read>","actor":"claude:r"}',
+    ],
+    ['agent-flow ac verify af-1 AC-1 --verdict Verified --evidence "..."', 'flow_ac {"id":"af-1","op":"verify","ac_id":"AC-1","verdict":"Verified","evidence":"..."}'],
+    ["agent-flow review af-1 --brief  (hands a fresh reviewer identity)", 'flow_review_brief {"id":"af-1"}  (hands a fresh reviewer identity)'],
+    ["agent-flow show af-1", 'flow_get {"id":"af-1"}'],
+    ["agent-flow promote <id>", 'flow_transition {"id":"<id>","action":"promote"}'],
+    ["agent-flow list --status backlog", 'flow_list {"status":["backlog"]}'],
+    ["agent-flow list", "flow_list {}"],
+    ["agent-flow claim --next", 'flow_claim {"next":true}'],
+  ])("%s", (cli, mcp) => {
+    expect(mcpStep(cli)).toBe(mcp);
+  });
+
+  it("leaves steps with no MCP equivalent alone", () => {
+    for (const s of [
+      "or a multi-harness vote: agent-flow review af-1 --swarm",
+      "fix the failures, then submit again",
+      "agent-flow config set claims.home <host>",
+      "agent-flow list --mine",
+      "agent-flow ready --label agent-ok",
+      "agent-flow claim --next --label agent-ok",
+      "agent-flow list --status claimed,in_progress",
+    ]) {
+      expect(mcpStep(s)).toBe(s);
+    }
+  });
+
+  it("a gate error over MCP names the flow_* call, while the store keeps the CLI step", async () => {
+    const { call, store } = await connect();
+    const t = (await call("flow_create", { title: "Needs a handoff", ready: true, acceptance: ["ok"] })).data;
+    await call("flow_claim", { id: t.id });
+    const gate = await call("flow_transition", { id: t.id, action: "submit" });
+    expect(gate.data.error.code).toBe("GATE_FAILED");
+    expect(gate.data.error.next_steps).toEqual([`flow_comment {"id":"${t.id}","kind":"handoff","body":"..."}`]);
+    expect(gate.data.error.next_steps.join(" ")).not.toContain("agent-flow ");
+    // The CLI surface reads the same FlowError, unchanged.
+    expect(() => store.transition(t.id, "submit", "claude:mcp-test")).toThrow(expect.objectContaining({ nextSteps: [`agent-flow note ${t.id} --handoff "..."`] }));
+  });
+
+  it("the session context names the flow_* tools first, with the CLI as the fallback", () => {
+    const store = FlowStore.open(":memory:", { config: defaultConfig() });
+    const text = primeContext(store, {}).text;
+    expect(text).toContain("`flow_claim {next: true}` (`agent-flow claim --next`)");
+    expect(text).toContain("`flow_transition {action: \"submit\"}` (`agent-flow submit <id>`)");
+    expect(text).toContain("`flow_create {title, acceptance, ready: true}`");
+    expect(text.indexOf("flow_comment")).toBeLessThan(text.indexOf("agent-flow note"));
+    store.close();
+  });
 });

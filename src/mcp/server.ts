@@ -14,6 +14,7 @@ import { registerQuietly } from "../core/registry.js";
 import { applyPlan, buildPlan, type ImportFormat } from "../importers/index.js";
 import { WORKFLOW_OVERVIEW } from "./overview.js";
 import { attachNotifiers, flushOutbox } from "../integrations/notify.js";
+import { mcpSteps } from "./steps.js";
 
 export const TOOL_NAMES = [
   "flow_ready",
@@ -51,8 +52,10 @@ function ok(payload: unknown) {
 }
 
 function fail(err: unknown) {
-  const fe = toFlowError(err);
-  return { content: [{ type: "text" as const, text: JSON.stringify({ error: fe.toJSON() }, null, 2) }], isError: true };
+  const fe = toFlowError(err).toJSON();
+  // The store words next steps for the CLI; an MCP client gets the flow_* call, so it doesn't shell out or ask the user to.
+  const error = { ...fe, next_steps: mcpSteps(fe.next_steps) };
+  return { content: [{ type: "text" as const, text: JSON.stringify({ error }, null, 2) }], isError: true };
 }
 
 function requireConfirmed(confirmed: boolean | undefined, what: string): void {
