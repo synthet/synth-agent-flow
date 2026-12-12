@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- MCP `flow_human_action`: approve a ticket as the user (also the agent's own), close past the review gate with `force`, or set a status, from an agent session. The server asks the user through an MCP elicitation dialog the model cannot answer, and acts only if they tick it. No elicitation support, decline, cancel or an unticked box refuse with `UNAUTHORIZED` and write nothing. `FlowStore` accepts a `humanApproval` only from a `human:` actor; the event keeps the agent as actor and records `approved_by` and `via`. Sessions no longer need the user to run `agent-flow approve` or `close --force` in a separate terminal. Plugin 0.3.2: the `agent-flow` skill says so.
+
 ### Fixed
 - MCP sessions no longer get steered to the CLI. An MCP tool error rewrites each CLI next step that has an MCP equivalent into the `flow_*` call (`agent-flow submit <id>` → `flow_transition {"id":…,"action":"submit"}`, and the same for `note --handoff`, `ac verify`, `review --brief`, `release`, `promote`, `show`, `list`, `ready` and `claim --next`); the CLI prints the same steps as before. The session-start context and the untracked-work nudge name the `flow_*` tools first, with the CLI form as the fallback. Plugin 0.3.1: the `agent-flow`, `next`, `work` and `complete` skills name the MCP tool first and tell the agent to make tracker calls itself, not to ask the user to run them in another shell.
 

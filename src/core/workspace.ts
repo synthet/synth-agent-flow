@@ -116,5 +116,10 @@ export function resolveActor(explicit?: string | null): string {
   const session = process.env.CLAUDE_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID;
   if (session) return `claude:${session.slice(0, 12)}`;
   if (process.env.CODEX_SESSION_ID) return `codex:${process.env.CODEX_SESSION_ID.slice(0, 12)}`;
+  return localHuman();
+}
+
+/** The local user as a human actor: `human:$USER`. */
+export function localHuman(): string {
   return `human:${process.env.USER || process.env.USERNAME || "local"}`;
 }

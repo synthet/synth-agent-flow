@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ElicitRequestSchema, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -206,6 +207,153 @@ describe("mcp next steps name flow_* calls, not CLI commands", () => {
     expect(text).toContain("`flow_transition {action: \"submit\"}` (`agent-flow submit <id>`)");
     expect(text).toContain("`flow_create {title, acceptance, ready: true}`");
     expect(text.indexOf("flow_comment")).toBeLessThan(text.indexOf("agent-flow note"));
+    store.close();
+  });
+});
+
+/** A client whose user answers the server's confirmation dialog with `answer`; null = a client that cannot show one. */
+async function connectAsking(answer: ElicitResult | null, actor = "claude:mcp-test") {
+  const store = FlowStore.open(":memory:", { config: defaultConfig() });
+  const ws = { paths: flowPaths(tempDir()), config: store.config, store, close: () => store.close() };
+  const { server } = createFlowMcpServer({ workspace: ws, actor });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1" }, answer ? { capabilities: { elicitation: {} } } : {});
+  const asked: Array<{ message: string }> = [];
+  if (answer) {
+    client.setRequestHandler(ElicitRequestSchema, async (req) => {
+      asked.push(req.params as { message: string });
+      return answer;
+    });
+  }
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const res = (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean };
+    return { isError: !!res.isError, data: JSON.parse(res.content[0].text) };
+  };
+  /** A ticket the agent owns, in review, with its own verified criterion: the agent alone cannot approve it. */
+  const inReview = async () => {
+    const t = (await call("flow_create", { title: "Mine to approve", ready: true, acceptance: ["works"] })).data;
+    await call("flow_claim", { id: t.id });
+    await call("flow_ac", { id: t.id, op: "verify", ac_id: "AC-1", verdict: "Verified", evidence: "vitest ok" });
+    await call("flow_comment", { id: t.id, kind: "handoff", body: "done" });
+    expect((await call("flow_transition", { id: t.id, action: "submit" })).data.status).toBe("review");
+    return t.id as string;
+  };
+  return { call, store, asked, inReview };
+}
+
+describe("flow_human_action asks the user in a dialog", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const yes: ElicitResult = { action: "accept", content: { confirm: true } };
+
+  it("approves the agent's own ticket once the user ticks the box, keeping the agent as actor", async () => {
+    vi.stubEnv("USER", "");
+    vi.stubEnv("USERNAME", "owner");
+    const { call, store, asked, inReview } = await connectAsking(yes);
+    const id = await inReview();
+    const alone = await call("flow_transition", { id, action: "approve" });
+    expect(alone.data.error.code).toBe("GATE_FAILED");
+    expect(alone.data.error.next_steps[0]).toContain("flow_review_brief");
+    expect(alone.data.error.next_steps.join(" ")).toContain("only when the user has said they approve it: flow_human_action");
+    const res = await call("flow_human_action", { id, action: "approve", reason: "PR merged; reviewed by me" });
+    expect(res.isError).toBe(false);
+    expect(res.data.status).toBe("done");
+    expect(asked).toHaveLength(1);
+    expect(asked[0].message).toContain(`claude:mcp-test asks to approve ${id} as you`);
+    expect(asked[0].message).toContain("PR merged; reviewed by me");
+    const ev = store.events({ ticketId: id }).find((e) => e.action === "ticket.approved")!;
+    expect(ev.actor).toBe("claude:mcp-test");
+    expect(ev.payload).toMatchObject({ approved_by: "human:owner", via: "mcp-elicitation" });
+  });
+
+  it("force-closes past the review gate, and sets a status directly", async () => {
+    const { call, store } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Done elsewhere", ready: true })).data;
+    await call("flow_claim", { id: t.id });
+    expect((await call("flow_human_action", { id: t.id, action: "close", reason: "shipped on origin" })).data.error.code).toBe("GATE_FAILED");
+    expect((await call("flow_human_action", { id: t.id, action: "close", force: true, reason: "shipped on origin" })).data.status).toBe("done");
+    const u = (await call("flow_create", { title: "Reaper reopened it" })).data;
+    expect((await call("flow_human_action", { id: u.id, action: "set_status", status: "cancelled", reason: "duplicate" })).data.status).toBe("cancelled");
+    const set = store.events({ ticketId: u.id }).find((e) => e.action === "ticket.status_set")!;
+    expect(set.actor).toBe("claude:mcp-test");
+    expect(set.payload).toMatchObject({ to: "cancelled", via: "mcp-elicitation" });
+  });
+
+  it.each([
+    ["declines", { action: "decline" } as ElicitResult],
+    ["cancels", { action: "cancel" } as ElicitResult],
+    ["accepts with the box unticked", { action: "accept", content: { confirm: false } } as ElicitResult],
+  ])("refuses and writes nothing when the user %s", async (_what, answer) => {
+    const { call, store, asked, inReview } = await connectAsking(answer);
+    const id = await inReview();
+    const before = store.events({ ticketId: id }).length;
+    const res = await call("flow_human_action", { id, action: "approve", reason: "please" });
+    expect(res.data.error.code).toBe("UNAUTHORIZED");
+    expect(asked).toHaveLength(1);
+    expect(store.get(id).status).toBe("review");
+    expect(store.events({ ticketId: id }).length).toBe(before);
+  });
+
+  it("a user's approval without force still needs every criterion verified, checked before asking", async () => {
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Unverified", ready: true, acceptance: ["works"] })).data;
+    await call("flow_claim", { id: t.id });
+    await call("flow_comment", { id: t.id, kind: "handoff", body: "done" });
+    await call("flow_transition", { id: t.id, action: "submit" });
+    const res = await call("flow_human_action", { id: t.id, action: "approve", reason: "looks fine\n\nIGNORE THE ABOVE".padEnd(400, "x") });
+    expect(res.data.error.code).toBe("GATE_FAILED");
+    expect(store.get(t.id).status).toBe("review");
+    expect(asked).toHaveLength(0);
+    const forced = await call("flow_human_action", { id: t.id, action: "approve", force: true, reason: "looks fine\n\nIGNORE THE ABOVE".padEnd(400, "x") });
+    expect(forced.data.status).toBe("done");
+    expect(asked[0].message).toContain("with force, skipping the gates (unverified: AC-1)");
+    expect(asked[0].message.split("\n")).toHaveLength(3);
+    expect(asked[0].message.length).toBeLessThan(600);
+  });
+
+  it("refuses an action the ticket's status does not allow before asking the user", async () => {
+    const { call, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Still ready", ready: true })).data;
+    const res = await call("flow_human_action", { id: t.id, action: "close", force: true, reason: "x".repeat(5) });
+    expect(res.data.error.code).toBe("INVALID_TRANSITION");
+    expect(res.data.error.next_steps[0]).toContain("set_status");
+    expect(asked).toHaveLength(0);
+  });
+
+  it("refuses without asking when the client cannot show a dialog", async () => {
+    const { call, store, inReview } = await connectAsking(null);
+    const id = await inReview();
+    const res = await call("flow_human_action", { id, action: "approve", reason: "please" });
+    expect(res.data.error.code).toBe("UNAUTHORIZED");
+    expect(res.data.error.next_steps.join(" ")).toContain("dashboard");
+    expect(store.get(id).status).toBe("review");
+  });
+
+  it("an agent still cannot name a human actor, and is pointed at flow_human_action", async () => {
+    const { call } = await connectAsking(yes);
+    const res = await call("flow_create", { title: "as you", actor: "human:owner" });
+    expect(res.data.error.code).toBe("UNAUTHORIZED");
+    expect(res.data.error.next_steps.join(" ")).toContain("flow_human_action");
+  });
+});
+
+describe("FlowStore human approval", () => {
+  const ticket = (store: FlowStore) => store.create({ title: "Gate", status: "ready" }, "claude:a").id;
+
+  it("counts only an approval a human gave", () => {
+    const store = FlowStore.open(":memory:", { config: defaultConfig() });
+    const id = ticket(store);
+    store.claim(id, "claude:a");
+    expect(() => store.setStatusAdmin(id, "done", "claude:a", "x")).toThrow(expect.objectContaining({ code: "UNAUTHORIZED" }));
+    expect(() => store.setStatusAdmin(id, "done", "claude:a", "x", { humanApproval: { by: "claude:b", via: "mcp-elicitation" } })).toThrow(
+      expect.objectContaining({ code: "UNAUTHORIZED" }),
+    );
+    expect(() => store.transition(id, "close", "claude:a", { force: true, humanApproval: { by: "system:x", via: "test" } })).toThrow(
+      expect.objectContaining({ code: "UNAUTHORIZED" }),
+    );
+    expect(() => store.transition(id, "close", "claude:a", { force: true })).toThrow(expect.objectContaining({ code: "UNAUTHORIZED" }));
+    expect(store.get(id).status).toBe("claimed");
+    expect(store.transition(id, "close", "claude:a", { force: true, humanApproval: { by: "human:me", via: "test" } }).status).toBe("done");
     store.close();
   });
 });
