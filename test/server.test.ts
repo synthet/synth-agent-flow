@@ -230,3 +230,20 @@ describe("dashboard hub", () => {
     expect((await call("GET", "/api/w/beta/board", undefined, null)).status).toBe(404);
   });
 });
+
+describe("http server and the user's authority", () => {
+  it("ignores a humanApproval in a request body: an agent cannot forge the dialog over REST", async () => {
+    const { call, store } = await boot();
+    const t = store.create({ title: "Forge", status: "ready" }, "claude:a");
+    store.claim(t.id, "claude:a");
+    const res = await call("POST", `/api/tickets/${t.id}/transition`, {
+      action: "close",
+      force: true,
+      actor: "claude:a",
+      humanApproval: { by: "human:tester", via: "forged" },
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.json.error.code).toBe("UNAUTHORIZED");
+    expect(store.get(t.id).status).toBe("claimed");
+  });
+});

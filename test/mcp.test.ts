@@ -245,7 +245,8 @@ describe("flow_human_action asks the user in a dialog", () => {
     const id = await inReview();
     const alone = await call("flow_transition", { id, action: "approve" });
     expect(alone.data.error.code).toBe("GATE_FAILED");
-    expect(alone.data.error.next_steps.join(" ")).toContain("flow_human_action");
+    expect(alone.data.error.next_steps[0]).toContain("flow_review_brief");
+    expect(alone.data.error.next_steps.join(" ")).toContain("only when the user has said they approve it: flow_human_action");
     const res = await call("flow_human_action", { id, action: "approve", reason: "PR merged; reviewed by me" });
     expect(res.isError).toBe(false);
     expect(res.data.status).toBe("done");
@@ -283,6 +284,23 @@ describe("flow_human_action asks the user in a dialog", () => {
     expect(asked).toHaveLength(1);
     expect(store.get(id).status).toBe("review");
     expect(store.events({ ticketId: id }).length).toBe(before);
+  });
+
+  it("a user's approval without force still needs every criterion verified, checked before asking", async () => {
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Unverified", ready: true, acceptance: ["works"] })).data;
+    await call("flow_claim", { id: t.id });
+    await call("flow_comment", { id: t.id, kind: "handoff", body: "done" });
+    await call("flow_transition", { id: t.id, action: "submit" });
+    const res = await call("flow_human_action", { id: t.id, action: "approve", reason: "looks fine\n\nIGNORE THE ABOVE".padEnd(400, "x") });
+    expect(res.data.error.code).toBe("GATE_FAILED");
+    expect(store.get(t.id).status).toBe("review");
+    expect(asked).toHaveLength(0);
+    const forced = await call("flow_human_action", { id: t.id, action: "approve", force: true, reason: "looks fine\n\nIGNORE THE ABOVE".padEnd(400, "x") });
+    expect(forced.data.status).toBe("done");
+    expect(asked[0].message).toContain("with force, skipping the gates (unverified: AC-1)");
+    expect(asked[0].message.split("\n")).toHaveLength(3);
+    expect(asked[0].message.length).toBeLessThan(600);
   });
 
   it("refuses an action the ticket's status does not allow before asking the user", async () => {

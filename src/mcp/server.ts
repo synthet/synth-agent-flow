@@ -542,11 +542,24 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
           nextSteps: [`flow_human_action {"id":"${t.id}","action":"set_status","status":"done","reason":"…"} sets it directly`],
         });
       }
+      // The title and reason are agent-written: keep them on one capped line each, so they can't bury the action line.
+      const flat = (s: string, max: number) => { const one = s.replace(/\s+/g, " ").trim(); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
+      const unverified = store.detail(t.id, { events: 0 }).acceptance.filter((x) => x.verdict !== "Verified").map((x) => x.ac_id);
+      if (a.action === "approve" && !a.force && unverified.length) {
+        throw new FlowError("GATE_FAILED", `acceptance criteria not verified: ${unverified.join(", ")}`, {
+          details: { unverified },
+          nextSteps: ["verify them first (flow_ac), or pass force: true if the user accepts it as is"],
+        });
+      }
       const what =
-        a.action === "set_status" ? `set ${t.id} to ${a.status}` : `${a.action}${a.force ? " (forced past the gates)" : ""} ${t.id}`;
+        a.action === "set_status"
+          ? `set ${t.id} to ${a.status}`
+          : `${a.action} ${t.id}${a.force ? ` with force, skipping the gates${unverified.length ? ` (unverified: ${unverified.join(", ")})` : ""}` : ""}`;
       const humanApproval =
         actorKind(requester) === "agent"
-          ? await askUser(`${requester} asks to ${what} as you.\n${t.id} "${t.title}" is ${t.status}.\nAgent's reason: ${a.reason}`)
+          ? await askUser(
+              [`${requester} asks to ${what} as you.`, `Ticket: ${t.id} "${flat(t.title, 120)}", now ${t.status}.`, `Agent's reason: ${flat(a.reason, 300)}`].join("\n"),
+            )
           : undefined;
       if (a.action === "set_status") return store.setStatusAdmin(t.id, a.status!, requester, a.reason, { humanApproval });
       return store.transition(t.id, a.action, requester, { reason: a.reason, force: a.force, humanApproval });

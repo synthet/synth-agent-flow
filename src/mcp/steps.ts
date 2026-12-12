@@ -24,7 +24,7 @@ const RULES: Array<[RegExp, (...m: string[]) => string]> = [
   [/agent-flow list(?![\w-])/g, () => call("flow_list", {})],
   [/agent-flow claim --next/g, () => call("flow_claim", { next: true })],
   [/agent-flow ready(?![\w-])/g, () => call("flow_ready", {})],
-  [/or a human approves on the dashboard/g, () => 'or the user approves in this session: flow_human_action {"id":"<id>","action":"approve","reason":"…"} (asks them in a dialog)'],
+  [/or a human approves on the dashboard/g, () => 'or, only when the user has said they approve it: flow_human_action {"action":"approve", id, reason} (asks them in a dialog)'],
 ];
 
 /** Rewrite the CLI commands in one next step into flow_* calls. */
