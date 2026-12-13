@@ -34,6 +34,10 @@ Split along module boundaries. Express ordering as dependencies (`Depends on: T-
 ## 3. Import
 - **Framework `/tasks` output.** Columns are ID | Task | Owner role | Files | Depends on | ACs | Verification. Run:
   `agent-flow import-tasks tasks.md --spec spec.md --dry-run`, then run it again without `--dry-run`.
+  - Task ids are `T-<n>`. Other ids fail format detection.
+  - Write each spec criterion as `- **AC-1.** <sentence>`, with `.` or `:` after the id. Use whole numbers: an id like `AC-8b` is dropped without a warning (af-qx9vd).
+  - One tasks file makes one epic. For two epics, write two files and link them with `agent-flow dep add <id> <depends-on>`.
+  - Import from the main checkout, not a git worktree: a worktree import records absolute paths (af-q85ap).
 - **Spec Kit** (`- [ ] T001 [P] …`): `agent-flow import-tasks specs/<feature>/tasks.md`.
 - **OpenSpec change folder**: `agent-flow import-tasks openspec/changes/<name>`.
 - **Legacy `.agent/backlog/items.md`**: `agent-flow import-backlog`.
