@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- `/task:retro`: a read-only pass over an epic, a list of tickets or the board that lists gaps (spec ACs no ticket covers, uncheckable ACs, done tickets without evidence), conflicts (duplicates, contradicting ACs, dependency cycles, a ticket claimed on two PCs), ambiguities, unanswered questions and action items, each with evidence. It proposes one tracker operation per finding, asks once, and applies only the picked rows with `--actor`. It never approves, rejects or claims, and cancels only on the owner's pick. Plugin 0.4.0.
 - MCP `flow_human_action`: approve a ticket as the user (also the agent's own), close past the review gate with `force`, or set a status, from an agent session. The server asks the user through an MCP elicitation dialog the model cannot answer, and acts only if they tick it. No elicitation support, decline, cancel or an unticked box refuse with `UNAUTHORIZED` and write nothing. `FlowStore` accepts a `humanApproval` only from a `human:` actor; the event keeps the agent as actor and records `approved_by` and `via`. Sessions no longer need the user to run `agent-flow approve` or `close --force` in a separate terminal. Plugin 0.3.2: the `agent-flow` skill says so.
 
 ### Fixed

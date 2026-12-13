@@ -21,6 +21,7 @@ This plugin connects Claude Code to [agent-flow](https://github.com/synthet/synt
   - `/task:land` wraps up a session.
   - `/task:status` summarises the board.
   - `/task:triage` finds stale tickets; an agent describes them, Jev decides flag/cancel/keep, cancels need approval.
+  - `/task:retro` lists the gaps, conflicts, ambiguities and open questions in an epic, a set of tickets or the board, with evidence, proposes a tracker operation for each, asks once and applies only the picked rows.
   - `agent-flow` holds the core rules and is model-invoked.
 - **Hooks**
   - SessionStart injects the ticket bound to your branch (spec, AC, last handoff) or the ready queue, and exports your actor id.
