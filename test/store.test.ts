@@ -390,3 +390,69 @@ describe("lease length across transitions", () => {
     expect(until(store, t.id)).toBe(later);
   });
 });
+
+describe("needs-human", () => {
+  function escalated(store: FlowStore, title = "stuck", labels: string[] = ["keep"]) {
+    const t = store.create({ title, status: "ready", labels }, H);
+    store.claim(t.id, A);
+    store.transition(t.id, "start", A);
+    for (let i = 0; i < 3; i++) {
+      store.comment(t.id, "handoff", `attempt ${i}`, A);
+      store.transition(t.id, "submit", A);
+      store.transition(t.id, "reject", B, { reason: `still wrong ${i}` });
+    }
+    expect(store.get(t.id).labels).toContain("needs-human");
+    return t.id;
+  }
+
+  it("counts only open tickets, even when a closed one still carries the label", () => {
+    const { store } = makeStore();
+    const open = escalated(store);
+    // A ticket that closed before the label was cleared on close (the stale case): done, yet labelled.
+    const done = store.create({ title: "decided", status: "ready" }, H);
+    store.setStatusAdmin(done.id, "done", H, "decided");
+    store.update(done.id, { add_labels: ["needs-human"] }, H);
+    const cancelled = store.create({ title: "dropped", status: "ready" }, H);
+    store.transition(cancelled.id, "cancel", H);
+    store.update(cancelled.id, { add_labels: ["needs-human"] }, H);
+    expect(store.get(done.id).labels).toContain("needs-human");
+    expect(store.get(open).status).toBe("blocked");
+    expect(store.needsHuman().map((t) => t.id)).toEqual([open]);
+    expect(store.stats().needs_human).toBe(1);
+  });
+
+  it("drops the label when the ticket is approved, and reopen does not bring it back", () => {
+    const { store } = makeStore();
+    const id = escalated(store);
+    store.transition(id, "unblock", H);
+    store.comment(id, "handoff", "fixed", A);
+    store.transition(id, "submit", A);
+    const done = store.transition(id, "approve", H);
+    expect(done.status).toBe("done");
+    expect(done.labels).toEqual(["keep"]);
+    const ev = store.events({ ticketId: id }).find((e) => e.action === "ticket.approved");
+    expect((ev?.payload as { labels_removed?: string[] }).labels_removed).toEqual(["needs-human"]);
+    expect(store.needsHuman()).toEqual([]);
+    expect(store.transition(id, "reopen", H, { reason: "regressed" }).labels).toEqual(["keep"]);
+  });
+
+  it("drops the label on a forced close, a cancel and an admin status change", () => {
+    const { store } = makeStore();
+    const closed = escalated(store, "closed");
+    store.transition(closed, "unblock", H);
+    expect(store.transition(closed, "close", H, { force: true }).labels).toEqual(["keep"]);
+    const cancelled = escalated(store, "cancelled");
+    expect(store.transition(cancelled, "cancel", H).labels).toEqual(["keep"]);
+    const admin = escalated(store, "admin");
+    expect(store.setStatusAdmin(admin, "done", H, "decided by the owner").labels).toEqual(["keep"]);
+    const ev = store.events({ ticketId: admin }).find((e) => e.action === "ticket.status_set");
+    expect((ev?.payload as { labels_removed?: string[] }).labels_removed).toEqual(["needs-human"]);
+  });
+
+  it("keeps the label while the ticket stays open", () => {
+    const { store } = makeStore();
+    const id = escalated(store);
+    expect(store.setStatusAdmin(id, "ready", H, "requeue").labels).toContain("needs-human");
+    expect(store.needsHuman().map((t) => t.id)).toEqual([id]);
+  });
+});

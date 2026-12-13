@@ -34,6 +34,9 @@ type Row = Record<string, SQLInputValue>;
 export const GENESIS_HASH = "0".repeat(64);
 const ACTIVE: Status[] = ["claimed", "in_progress"];
 const CLOSED: Status[] = ["done", "cancelled"];
+/** Label set when a ticket escalates after maxAttempts rejections; dropped when the ticket closes. */
+export const NEEDS_HUMAN = "needs-human";
+const OPEN_STATUSES: Status[] = STATUSES.filter((s) => !CLOSED.includes(s));
 
 export interface StoreOptions {
   config: FlowConfig;
@@ -845,7 +848,7 @@ export class FlowStore {
           if (rework >= this.config.maxAttempts) {
             to = "blocked";
             event = "ticket.escalated";
-            const labels = uniq([...t.labels, "needs-human"]);
+            const labels = uniq([...t.labels, NEEDS_HUMAN]);
             Object.assign(sets, {
               labels: JSON.stringify(labels),
               blocked_reason: `rejected ${rework} times: ${opts.reason}`,
@@ -873,6 +876,7 @@ export class FlowStore {
       this.db
         .prepare(`UPDATE tickets SET ${cols.map((c) => `${c} = ?`).join(", ")}, version = version + 1 WHERE id = ?`)
         .run(...cols.map((c) => sets[c]), id);
+      if (CLOSED.includes(to) && this.clearNeedsHuman(id)) payload.labels_removed = [NEEDS_HUMAN];
       payload.to = to;
       this.emit(event, actor, id, payload);
       this.recomputeParent(id, actor);
@@ -943,6 +947,19 @@ export class FlowStore {
     }
   }
 
+  /** A closed ticket no longer waits on a human: drop the escalation label, keep the others. Call inside a tx. */
+  private clearNeedsHuman(id: string): boolean {
+    const labels = this.get(id).labels;
+    if (!labels.includes(NEEDS_HUMAN)) return false;
+    this.db.prepare("UPDATE tickets SET labels = ? WHERE id = ?").run(JSON.stringify(labels.filter((l) => l !== NEEDS_HUMAN)), id);
+    return true;
+  }
+
+  /** Open tickets escalated to a human. Closed tickets never count, even when they still carry the label. */
+  needsHuman(): Ticket[] {
+    return this.list({ label: NEEDS_HUMAN, status: OPEN_STATUSES });
+  }
+
   /** Epics follow their children: all closed → done; any active → in_progress; else ready. */
   private recomputeParent(childId: string, actor: string): void {
     const parent = this.db.prepare("SELECT depends_on FROM deps WHERE ticket_id = ? AND kind = 'parent'").get(childId) as
@@ -963,7 +980,8 @@ export class FlowStore {
     this.db
       .prepare("UPDATE tickets SET status = ?, closed_at = ?, updated_at = ?, version = version + 1 WHERE id = ?")
       .run(next, next === "done" ? this.now() : null, this.now(), epic.id);
-    this.emit("epic.rollup", "system:flow", epic.id, { from: epic.status, to: next, child: childId, by: actor });
+    const cleared = next === "done" && this.clearNeedsHuman(epic.id);
+    this.emit("epic.rollup", "system:flow", epic.id, { from: epic.status, to: next, child: childId, by: actor, ...(cleared ? { labels_removed: [NEEDS_HUMAN] } : {}) });
   }
 
   /**
@@ -984,7 +1002,14 @@ export class FlowStore {
            lease_until = NULL, updated_at = ?, version = version + 1 WHERE id = ?`,
         )
         .run(status, CLOSED.includes(status) ? now : null, clearOwner ? 1 : 0, now, id);
-      this.emit("ticket.status_set", actor, id, { from: t.status, to: status, reason, ...(approval ? { approved_by: approval.by, via: approval.via } : {}) });
+      const cleared = CLOSED.includes(status) && this.clearNeedsHuman(id);
+      this.emit("ticket.status_set", actor, id, {
+        from: t.status,
+        to: status,
+        reason,
+        ...(approval ? { approved_by: approval.by, via: approval.via } : {}),
+        ...(cleared ? { labels_removed: [NEEDS_HUMAN] } : {}),
+      });
       this.recomputeParent(id, actor);
       return this.get(id);
     });
@@ -1217,7 +1242,7 @@ export class FlowStore {
       done_last_7d: done.length,
       median_cycle_minutes: median === null ? null : Math.round(median / 60_000),
       rework_rate: done.length ? done.filter((d) => d.rework_count > 0).length / done.length : 0,
-      needs_human: this.list({ label: "needs-human" }).length,
+      needs_human: this.needsHuman().length,
       wip_limits: this.config.wip,
       outbox: this.outboxStats(),
       last_seq: this.lastSeq(),

@@ -5,7 +5,7 @@ import type { Snapshot } from '../types'
 
 const PANE = 'agent-flow'
 // Bump the shape tag when Snapshot's fields change: older stored values are then read as `null`.
-const snap = atom({ plugin: 'agent-flow-mod', key: 'snap' } as const, null, { shape: 'snap-1' })
+const snap = atom({ plugin: 'agent-flow-mod', key: 'snap' } as const, null, { shape: 'snap-2' })
 const isBandHidden = atom({ plugin: 'agent-flow-mod', key: 'isBandHidden' } as const, false)
 
 const ICON: Record<string, string> = { Verified: '✔', Failed: '✘', Unknown: '·' }
@@ -14,6 +14,25 @@ function leaseText(iso: string | null | undefined, now: number): string {
   if (!iso) return ''
   const m = Math.round((Date.parse(iso) - now) / 60000)
   return m >= 0 ? `lease ${m}m` : 'lease expired'
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/** Names the waiting tickets when the CLI lists them; older CLIs send only the count. */
+function needsHumanText(s: Snapshot): string | null {
+  const count = s.counts?.needs_human ?? 0
+  if (count <= 0) return null
+  const rows = s.needs_human ?? []
+  if (rows.length === 0) return `${count} agent-flow ticket(s) need a human decision`
+  if (count === 1) return `${rows[0].id} needs a human decision: ${clip(rows[0].title, 50)}`
+  const ids = rows.slice(0, 3).map(r => r.id).join(', ')
+  return `${count} tickets need a human decision: ${ids}${count > 3 ? ', …' : ''} (/flow-board)`
+}
+
+function needsHumanKey(s: Snapshot | null): string {
+  return `${s?.counts?.needs_human ?? 0}:${(s?.needs_human ?? []).map(r => r.id).join(',')}`
 }
 
 function statusText(s: Snapshot | null): string | undefined {
@@ -58,7 +77,8 @@ async function refresh($: EngineInterface): Promise<void> {
     } else if (!prev?.ticket && next.ticket) {
       $.ui.toast(`agent-flow: now on ${next.ticket.id} — ${next.ticket.title}`)
     }
-    if (prev?.ticket?.status !== next.ticket?.status) await update($, isBandHidden, () => false)
+    // Hide lasts until the band would say something new: the bound ticket's status or the tickets waiting on a human change.
+    if (prev?.ticket?.status !== next.ticket?.status || needsHumanKey(prev) !== needsHumanKey(next)) await update($, isBandHidden, () => false)
     await update($, snap, () => next)
     $.ui.status(statusText(next))
   } finally {
@@ -137,6 +157,15 @@ export const register: Register = on => {
             {r.id} [{r.priority}] {r.title}
           </Text>
         ))}
+        {(s.needs_human ?? []).length > 0 && <Text bold>Needs a human ({s.counts?.needs_human ?? s.needs_human!.length})</Text>}
+        {(s.needs_human ?? []).map(n => (
+          <Box flexDirection="column">
+            <Text color="warning">
+              {n.id} [{n.status}] {n.title}
+            </Text>
+            {n.blocked_reason && <Text dimColor>  {clip(n.blocked_reason, 160)}</Text>}
+          </Box>
+        ))}
         <Text dimColor>
           review {s.counts?.review ?? 0} · blocked {s.counts?.blocked ?? 0} · needs human {s.counts?.needs_human ?? 0}
           {s.loop?.active ? ` · loop on (max ${s.loop.max_tickets})` : ''}
@@ -156,7 +185,7 @@ export const register: Register = on => {
     let message: string | null = null
     if (t?.status === 'review') message = `${t.id} is in review — a reviewer (not the owner) runs /task:review`
     else if (t?.status === 'blocked') message = `${t.id} is blocked: ${t.blocked_reason ?? 'see ticket'}`
-    else if ((s.counts?.needs_human ?? 0) > 0) message = `${s.counts!.needs_human} agent-flow ticket(s) need a human decision`
+    else message = needsHumanText(s)
     if (!message) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     return (

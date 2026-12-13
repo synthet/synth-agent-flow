@@ -84,6 +84,59 @@ test('the band asks for review while the ticket is in review, and hides on press
   await ui.unmount()
 })
 
+test('the band and pane name the tickets that need a human', async ($, on) => {
+  const snapshot = {
+    ...SNAPSHOT,
+    ticket: null,
+    counts: { ready: 1, review: 0, blocked: 1, needs_human: 1 },
+    needs_human: [{ id: 'af-esc01', title: 'Pick the retry policy', status: 'blocked', blocked_reason: 'rejected 3 times: still flaky' }],
+  }
+  engine(on, snapshot)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'flow-board' } as never)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await band.find({ type: 'Text', text: /af-esc01 needs a human decision: Pick the retry policy/ }))).toBeDefined()
+  await band.unmount()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await pane.find({ type: 'Text', text: /Needs a human \(1\)/ }))).toBeDefined()
+  expect((await pane.find({ type: 'Text', text: /af-esc01 \[blocked\] Pick the retry policy/ }))).toBeDefined()
+  expect((await pane.find({ type: 'Text', text: /rejected 3 times/ }))).toBeDefined()
+  await pane.unmount()
+})
+
+test('with an older CLI that sends only the count, the band still shows it', async ($, on) => {
+  engine(on, { ...SNAPSHOT, ticket: null, counts: { ready: 1, review: 0, blocked: 1, needs_human: 2 } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'flow-board' } as never)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await band.find({ type: 'Text', text: /2 agent-flow ticket\(s\) need a human decision/ }))).toBeDefined()
+  await band.unmount()
+})
+
+test('a hidden band comes back when another ticket needs a human', async ($, on) => {
+  const snapshot = {
+    ...SNAPSHOT,
+    ticket: null,
+    counts: { ready: 1, review: 0, blocked: 1, needs_human: 1 },
+    needs_human: [{ id: 'af-esc01', title: 'Pick the retry policy', status: 'blocked', blocked_reason: null }],
+  }
+  engine(on, snapshot)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'flow-board' } as never)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await band.press({ key: 'hide' })
+  expect((await band.find({ type: 'Text', text: /needs a human decision/ }))).toBeUndefined()
+  await $.command.run({ command: 'flow-board' } as never) // same tickets: stays hidden
+  await band.redraw()
+  expect((await band.find({ type: 'Text', text: /needs a human decision/ }))).toBeUndefined()
+  snapshot.counts = { ...snapshot.counts, needs_human: 2 }
+  snapshot.needs_human = [...snapshot.needs_human, { id: 'af-esc02', title: 'Choose a schema', status: 'blocked', blocked_reason: null }]
+  await $.command.run({ command: 'flow-board' } as never)
+  await band.redraw()
+  expect((await band.find({ type: 'Text', text: /2 tickets need a human decision: af-esc01, af-esc02/ }))).toBeDefined()
+  await band.unmount()
+})
+
 test('a repo without agent-flow says so', async ($, on) => {
   engine(on, { initialized: false })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })

@@ -6,8 +6,9 @@ This is a Claude Code mod (in-process UI plugin) for [agent-flow](https://github
   - the ticket bound to your branch or session: status, lease countdown, and its acceptance-criteria checklist with verdicts
   - the last handoff note
   - the head of the ready queue
+  - the open tickets escalated to a human (label `needs-human`), each with its status and block reason
   - counts for review, blocked and needs-human tickets
-- **Band above the prompt** appears when your ticket is in review or blocked, or when tickets need a human.
+- **Band above the prompt** appears when your ticket is in review or blocked, or when open tickets need a human. It names them (`af-x needs a human decision: <title>`). Hide lasts until your ticket changes status or the set of tickets waiting on a human changes. Done and cancelled tickets never count, and closing a ticket drops its `needs-human` label.
 - **Status line entry** looks like `⚑ af-k3x9q · in_progress · AC 1/3`.
 - **Toasts** appear when your ticket changes state.
 
