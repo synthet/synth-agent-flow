@@ -31,6 +31,14 @@ A fresh subagent with its own reviewer identity meets both. Your evidence is som
    - **Approved:** the ticket is `done`. If the user asked you to merge, the PR can now be merged; merging is still a separate step.
    - **Rejected:** the ticket is back `in_progress` with numbered fixes in a review comment. Fix them, then `task:complete` and this skill again.
      After `maxAttempts` rejections the ticket escalates to `needs-human`.
+   - **Rejected again on the same criterion, each time for a new edge case** (a new adversarial path, not a regression):
+     the guarantee has no stated scope, so no fix can satisfy it. Before resubmitting:
+     - write the threat model into the artifact's docs: what the guarantee covers, and what is out of scope;
+     - give the next reviewer explicit rejection grounds in the brief: the criterion fails through the real interface, or a
+       documented rule breaks, shown by an attached repro, or an earlier reviewer probe is accepted again;
+     - route every other new edge case to `agent-flow create "<title>" --discovered-from <id>`, not a rejection.
+     Why: an unbounded guarantee ends in `needs-human` after `maxAttempts` rejections, while the real interface may
+     never have had a hole.
 5. **Report** the reviewer id, its verdict table and the ticket state.
 
 Never record verdicts or approve under the reviewer id yourself. The id is for the subagent, and the audit log shows who requested the review.
