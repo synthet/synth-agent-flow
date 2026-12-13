@@ -11,7 +11,7 @@
     {
       "name": "agent-flow-mod",
       "source": "./mod",
-      "description": "Claude Code mod: a live pane with your current ticket, AC checklist and ready queue, a band when review/blocked needs attention, status line and toasts."
+      "description": "Claude Code mod: a live pane with your current ticket, AC checklist and ready queue, a band when review, a blocker or an escalated ticket needs attention, status line and toasts."
     }
   ]
 }
