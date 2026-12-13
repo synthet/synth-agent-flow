@@ -477,6 +477,7 @@ export function snapshot(cwd: string, sessionId?: string, env: NodeJS.ProcessEnv
     const t = boundTicket(ws, cwd, actor);
     const d = t ? ws.store.detail(t.id, { events: 0 }) : null;
     const handoff = d ? [...d.comments].reverse().find((c) => c.kind === "handoff") : undefined;
+    const needsHuman = ws.store.needsHuman();
     return {
       initialized: true,
       root,
@@ -497,11 +498,13 @@ export function snapshot(cwd: string, sessionId?: string, env: NodeJS.ProcessEnv
           }
         : null,
       ready: ws.store.ready({ limit: 5 }).map((r) => ({ id: r.id, title: r.title, priority: r.priority, lane: r.lane })),
+      // Open escalated tickets, so a UI can say which ticket waits on a human and not just how many.
+      needs_human: needsHuman.slice(0, 5).map((n) => ({ id: n.id, title: n.title, status: n.status, blocked_reason: n.blocked_reason })),
       counts: {
         ready: ws.store.ready({ limit: 1000 }).length,
         review: ws.store.list({ status: "review" }).length,
         blocked: ws.store.list({ status: "blocked" }).length,
-        needs_human: ws.store.list({ label: "needs-human" }).length,
+        needs_human: needsHuman.length,
       },
       loop: readLoop(ws),
     };

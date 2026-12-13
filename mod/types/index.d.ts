@@ -13,12 +13,16 @@ export type TicketView = {
   last_handoff: string | null
 }
 export type ReadyRow = { id: string; title: string; priority: string; lane: string }
+/** An open ticket escalated to a human (label needs-human). */
+export type NeedsHumanRow = { id: string; title: string; status: string; blocked_reason: string | null }
 export type Snapshot = {
   initialized: boolean
   root?: string
   actor?: string
   ticket?: TicketView | null
   ready?: ReadyRow[]
+  /** Absent from CLIs older than the mod; then only counts.needs_human is known. */
+  needs_human?: NeedsHumanRow[]
   counts?: { ready: number; review: number; blocked: number; needs_human: number }
   loop?: { active: boolean; max_tickets: number; label: string | null; halted?: string | null } | null
   error?: string

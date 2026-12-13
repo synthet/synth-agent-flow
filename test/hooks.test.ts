@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { runHook, statusLine, writeLoop, readLoop } from "../src/hooks/index.js";
+import { runHook, snapshot, statusLine, writeLoop, readLoop } from "../src/hooks/index.js";
 import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { claimTicket } from "../src/core/service.js";
 import { tempDir } from "./helpers.js";
@@ -279,5 +279,20 @@ describe("hooks", () => {
     expect(line).toContain(`${t.id} · claimed`);
     expect(line).toContain("AC 0/1");
     expect(line).toContain("ready 1");
+  });
+});
+
+describe("snapshot", () => {
+  it("counts and names only open needs-human tickets", () => {
+    const { dir } = repo();
+    const ws = openWorkspace(dir);
+    const open = ws.store.create({ title: "Escalated work", status: "ready", labels: ["needs-human"] }, "human:x");
+    const decided = ws.store.create({ title: "Decided long ago", status: "ready" }, "human:x");
+    ws.store.setStatusAdmin(decided.id, "done", "human:x", "decided");
+    ws.store.update(decided.id, { add_labels: ["needs-human"] }, "human:x");
+    ws.close();
+    const s = snapshot(dir, SID, env()) as { counts: { needs_human: number }; needs_human: Array<{ id: string; title: string; status: string }> };
+    expect(s.counts.needs_human).toBe(1);
+    expect(s.needs_human).toEqual([{ id: open.id, title: "Escalated work", status: "ready", blocked_reason: null }]);
   });
 });
