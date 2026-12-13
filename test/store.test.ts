@@ -424,7 +424,7 @@ describe("needs-human", () => {
   it("drops the label when the ticket is approved, and reopen does not bring it back", () => {
     const { store } = makeStore();
     const id = escalated(store);
-    store.transition(id, "unblock", H);
+    store.transition(id, "unblock", A); // an agent unblock keeps the label, so approve is what drops it
     store.comment(id, "handoff", "fixed", A);
     store.transition(id, "submit", A);
     const done = store.transition(id, "approve", H);
@@ -439,7 +439,7 @@ describe("needs-human", () => {
   it("drops the label on a forced close, a cancel and an admin status change", () => {
     const { store } = makeStore();
     const closed = escalated(store, "closed");
-    store.transition(closed, "unblock", H);
+    store.transition(closed, "unblock", A);
     expect(store.transition(closed, "close", H, { force: true }).labels).toEqual(["keep"]);
     const cancelled = escalated(store, "cancelled");
     expect(store.transition(cancelled, "cancel", H).labels).toEqual(["keep"]);
@@ -447,6 +447,20 @@ describe("needs-human", () => {
     expect(store.setStatusAdmin(admin, "done", H, "decided by the owner").labels).toEqual(["keep"]);
     const ev = store.events({ ticketId: admin }).find((e) => e.action === "ticket.status_set");
     expect((ev?.payload as { labels_removed?: string[] }).labels_removed).toEqual(["needs-human"]);
+  });
+
+  it("a human unblock drops the label; an agent unblock keeps it", () => {
+    const { store } = makeStore();
+    const byHuman = escalated(store, "human");
+    const unblocked = store.transition(byHuman, "unblock", H);
+    expect(unblocked.status).toBe("in_progress");
+    expect(unblocked.labels).toEqual(["keep"]);
+    const ev = store.events({ ticketId: byHuman }).find((e) => e.action === "ticket.unblocked");
+    expect((ev?.payload as { labels_removed?: string[] }).labels_removed).toEqual(["needs-human"]);
+    store.transition(byHuman, "cancel", H); // frees the agent's single WIP slot for the next escalation
+    const byAgent = escalated(store, "agent");
+    expect(store.transition(byAgent, "unblock", B).labels).toContain("needs-human");
+    expect(store.needsHuman().map((t) => t.id)).toEqual([byAgent]);
   });
 
   it("keeps the label while the ticket stays open", () => {
