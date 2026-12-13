@@ -804,6 +804,11 @@ export class FlowStore {
           break;
         case "unblock":
           Object.assign(sets, { blocked_reason: null, unblock_condition: null });
+          // A human unblocking an escalated ticket has answered the escalation; an agent unblock leaves it standing.
+          if (actorKind(actor) === "human" && t.labels.includes(NEEDS_HUMAN)) {
+            sets.labels = JSON.stringify(t.labels.filter((l) => l !== NEEDS_HUMAN));
+            payload.labels_removed = [NEEDS_HUMAN];
+          }
           if (t.owner) sets.lease_until = this.keepLongerLease(t, now);
           break;
         case "submit":
