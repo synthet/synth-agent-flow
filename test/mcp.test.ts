@@ -247,7 +247,7 @@ describe("flow_human_action asks the user in a dialog", () => {
   afterEach(() => vi.unstubAllEnvs());
   const yes: ElicitResult = { action: "accept", content: { confirm: true } };
 
-  it("approves the agent's own ticket once the user ticks the box, keeping the agent as actor", async () => {
+  it("approves the agent's own ticket once the user accepts, keeping the agent as actor", async () => {
     vi.stubEnv("USER", "");
     vi.stubEnv("USERNAME", "owner");
     const { call, store, asked, inReview } = await connectAsking(yes);
@@ -286,6 +286,8 @@ describe("flow_human_action asks the user in a dialog", () => {
     ["accepts with the box set to No", { action: "accept", content: { confirm: false } } as ElicitResult],
     ["accepts with no form content", { action: "accept" } as ElicitResult],
     ["accepts with an empty form", { action: "accept", content: {} } as ElicitResult],
+    ["accepts with a string No", { action: "accept", content: { confirm: "false" } } as unknown as ElicitResult],
+    ["accepts with a number", { action: "accept", content: { confirm: 0 } } as unknown as ElicitResult],
   ])("refuses and writes nothing when the user %s", async (_what, answer) => {
     const { call, store, asked, inReview } = await connectAsking(answer);
     const id = await inReview();
@@ -321,6 +323,29 @@ describe("flow_human_action asks the user in a dialog", () => {
     expect(res.data.error.code).toBe("INVALID_TRANSITION");
     expect(res.data.error.next_steps[0]).toContain("set_status");
     expect(asked).toHaveLength(0);
+  });
+
+  it("refuses and writes nothing when the user does not answer, and says the dialog waits in this session", async () => {
+    const store = FlowStore.open(":memory:", { config: defaultConfig() });
+    const ws = { paths: flowPaths(tempDir()), config: store.config, store, close: () => store.close() };
+    const { server } = createFlowMcpServer({ workspace: ws, actor: "claude:mcp-test" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1" }, { capabilities: { elicitation: {} } });
+    client.setRequestHandler(ElicitRequestSchema, async () => {
+      throw new Error("Request timed out");
+    });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(((await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }> }).content[0].text);
+    const t = await call("flow_create", { title: "Escalated", ready: true });
+    await call("flow_claim", { id: t.id });
+    await call("flow_transition", { id: t.id, action: "block", reason: "stuck" });
+    const before = store.events({ ticketId: t.id }).length;
+    const res = await call("flow_human_action", { id: t.id, action: "unblock", reason: "go on" });
+    expect(res.error.code).toBe("UNAUTHORIZED");
+    expect(res.error.next_steps.join(" ")).toContain("the dialog shows only in this session");
+    expect(store.get(t.id).status).toBe("blocked");
+    expect(store.events({ ticketId: t.id }).length).toBe(before);
   });
 
   it("refuses without asking when the client cannot show a dialog", async () => {

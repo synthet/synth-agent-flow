@@ -281,7 +281,7 @@ function postTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): Hook
   return json({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notes.join("\n") } });
 }
 
-const AGENT_FLOW_CLI_RE = /(^|[\s;&|(])(agent-flow|[\w./\\-]*bin[/\\]agent-flow\.js)(\s|$)/;
+const AGENT_FLOW_CLI_RE = /(^|[\s;&|("'])(agent-flow|[\w./\\: -]*bin[/\\]agent-flow\.js)(["']?)(\s|$)/;
 
 /**
  * An agent-flow command the agent ran was refused as UNAUTHORIZED (a --force, a status set, a human actor).

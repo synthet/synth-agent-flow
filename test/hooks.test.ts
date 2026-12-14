@@ -159,7 +159,7 @@ describe("hooks", () => {
     const fail = async (command: string, error: unknown, tool_name = "Bash") =>
       (await hook("post-tool-failure", { cwd: dir, session_id: SID, tool_name, tool_input: { command }, error })).stdout;
     const refused = "Exit code 1\nerror [UNAUTHORIZED]: only human:/system: actors may --force";
-    for (const command of ["agent-flow close vault-w0xm3 --force --reason x", "node bin/agent-flow.js set-status af-1 done", "cd /x && agent-flow approve af-1"]) {
+    for (const command of ["agent-flow close vault-w0xm3 --force --reason x", "node bin/agent-flow.js set-status af-1 done", "cd /x && agent-flow approve af-1", 'node "C:/Projects/synthet-agent-flow/bin/agent-flow.js" close af-1 --force']) {
       const out = JSON.parse(await fail(command, refused));
       expect(out.hookSpecificOutput.hookEventName).toBe("PostToolUseFailure");
       expect(out.hookSpecificOutput.additionalContext).toContain("flow_human_action");

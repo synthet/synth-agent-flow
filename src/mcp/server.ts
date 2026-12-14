@@ -478,7 +478,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
   // ───────────── the user's authority, asked for in a dialog ─────────────
   /**
    * Ask the user, through an MCP elicitation the client shows them and the model cannot answer, to approve one action.
-   * Fails closed: no elicitation capability, no answer, decline, cancel or an unticked box all refuse.
+   * Fails closed: no elicitation capability, no answer, decline, cancel, or an accept whose box is not Yes all refuse.
    */
   async function askUser(message: string): Promise<HumanApproval> {
     if (!server.server.getClientCapabilities()?.elicitation) {
@@ -508,7 +508,8 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         nextSteps: ["the dialog shows only in this session: tell the user it is waiting here, then call flow_human_action again"],
       });
     }
-    // The box defaults to Yes, so Accept as shown approves. An accept without it (an empty or auto-filled answer) is not an approval.
+    // The box defaults to Yes, so Accept as shown approves. An accept without confirm === true (empty, malformed) is not an approval;
+    // a client that fills in the schema default sends Yes, which approves like a user accepting the default.
     if (res.action !== "accept" || res.content?.confirm !== true) {
       throw new FlowError("UNAUTHORIZED", `the user did not approve (${res.action === "accept" ? "the box was not Yes" : res.action})`);
     }
@@ -522,7 +523,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       description:
         "For what only the user may do: approve a ticket as them (also your own), close with force past the review gate, set a status directly, " +
         "or unblock a ticket as them, which also answers a needs-human escalation. " +
-        "The server shows the user a confirmation dialog and acts only if they tick it; you cannot answer it. The event keeps you as the actor and " +
+        "The server shows the user a confirmation dialog and acts only if they accept it; you cannot answer it. The event keeps you as the actor and " +
         "records who approved. Use this instead of asking the user to run agent-flow in a terminal.",
       inputSchema: {
         id,
