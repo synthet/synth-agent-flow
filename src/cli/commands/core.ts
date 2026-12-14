@@ -641,7 +641,7 @@ register(
       ctx.print(res, () =>
         [
           `inserted ${res.inserted}, updated ${res.updated}, skipped ${res.skipped}`,
-          ...res.conflicts.map((c) => `  kept ${c.id} ${c.kept.status} v${c.kept.version}: the snapshot has it ${c.incoming.status} v${c.incoming.version}; reopen it if that is intended`),
+          ...res.conflicts.map((c) => `  kept ${c.id} ${c.kept.status} v${c.kept.version}: the snapshot has it ${c.incoming.status} v${c.incoming.version}; check which is right`),
         ].join("\n"),
       );
     },

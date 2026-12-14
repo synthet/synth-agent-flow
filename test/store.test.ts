@@ -353,6 +353,22 @@ describe("snapshot import precedence", () => {
     expect(store.get(id).status).toBe("cancelled");
   });
 
+  it("a closed copy wins a version tie over an open row, and a higher-version open row is kept but reported", () => {
+    const { store, id, base } = seeded();
+    // Same version, the open row touched later (claim/expire churn): the close wins.
+    store.importSnapshot(row(base, { status: "ready", version: 10, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
+    const tie = store.importSnapshot(row(base, { status: "done", version: 10, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test");
+    expect(tie).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(store.get(id).status).toBe("done");
+    // A local open row with a higher version (maybe a reopen here) stays, but the close is reported, not dropped.
+    const { store: other, id: id2, base: base2 } = seeded();
+    other.importSnapshot(row(base2, { status: "in_progress", version: 12, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
+    const res = other.importSnapshot(row(base2, { status: "done", version: 11, updated_at: "2026-12-14T11:00:00.000Z" }), "system:test");
+    expect(res.skipped).toBe(1);
+    expect(res.conflicts).toEqual([{ id: id2, kept: { status: "in_progress", version: 12 }, incoming: { status: "done", version: 11 } }]);
+    expect(other.get(id2).status).toBe("in_progress");
+  });
+
   it("keeps the normal cases: same version newer wins, equal keeps local, lower version loses", () => {
     const { store, id, base } = seeded();
     store.importSnapshot(row(base, { status: "ready", version: 4, title: "local", updated_at: "2026-12-10T10:00:00.000Z" }), "system:test");
