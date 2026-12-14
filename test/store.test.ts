@@ -360,6 +360,11 @@ describe("snapshot import precedence", () => {
     const tie = store.importSnapshot(row(base, { status: "done", version: 10, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test");
     expect(tie).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
     expect(store.get(id).status).toBe("done");
+    // The same holds for cancelled.
+    const { store: c, id: cid, base: cbase } = seeded();
+    c.importSnapshot(row(cbase, { status: "in_progress", version: 4, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
+    expect(c.importSnapshot(row(cbase, { status: "cancelled", version: 4, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(c.get(cid).status).toBe("cancelled");
     // A local open row with a higher version (maybe a reopen here) stays, but the close is reported, not dropped.
     const { store: other, id: id2, base: base2 } = seeded();
     other.importSnapshot(row(base2, { status: "in_progress", version: 12, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
