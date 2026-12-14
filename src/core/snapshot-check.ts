@@ -2,8 +2,8 @@
  * Read-only lint for a committed `tickets.jsonl` snapshot. No database is opened.
  *
  * `.gitattributes` merges the snapshot with `merge=union`, so when both sides of a merge changed the
- * same ticket, git keeps both lines and the file holds the ticket twice. `import` resolves that (newer
- * `updated_at` wins) but the committed file stays wrong until the next export, so CI should catch it.
+ * same ticket, git keeps both lines and the file holds the ticket twice. `import` resolves that (higher
+ * `version` wins, then the newer `updated_at`) but the committed file stays wrong until the next export, so CI should catch it.
  */
 
 export type SnapshotIssueKind = "torn_line" | "duplicate_id" | "expired_lease";

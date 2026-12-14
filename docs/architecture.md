@@ -23,7 +23,7 @@
   - Work items: `tickets`, `acceptance_criteria`, `deps` (kinds `blocks`, `parent`, `discovered-from`), `comments` (kinds `note`, `handoff`, `review`, `system`).
   - People and runs: `sessions` holds transcript *pointers*, never transcripts. `agents` records who has been seen.
   - Infrastructure: `events`, `outbox`, `locks`, `kv`.
-- **Snapshot.** `tickets.jsonl` holds one ticket per line in canonical JSON (sorted keys), sorted by id. It is rewritten atomically (tmp file plus rename) after every committed mutation. `.gitattributes` marks it `merge=union`. On a fresh clone the DB is rebuilt from it. `agent-flow import` merges a teammate's snapshot, and the newer `updated_at` wins.
+- **Snapshot.** `tickets.jsonl` holds one ticket per line in canonical JSON (sorted keys), sorted by id. It is rewritten atomically (tmp file plus rename) after every committed mutation. `.gitattributes` marks it `merge=union`. On a fresh clone the DB is rebuilt from it. `agent-flow import` merges a teammate's snapshot: the copy with the higher `version` wins, then the newer `updated_at`. An open copy never replaces a done or cancelled ticket; the import keeps the closed row and lists it under `conflicts`, since only `reopen` reopens a ticket.
 - **IDs** look like `<prefix>-<5 base36>`. They are hash-style, so tickets created on different branches or machines never collide.
 
 ## Concurrency
