@@ -154,6 +154,25 @@ describe("hooks", () => {
     expect((await hook("post-tool", { cwd: dir, session_id: SID, tool_name: "Bash", tool_input: { command: "git commit -m again" } })).stdout).toBe("{}");
   });
 
+  it("post-tool-failure points a refused agent-flow command at the in-session dialog, and nothing else", async () => {
+    const { dir } = repo();
+    const fail = async (command: string, error: unknown, tool_name = "Bash") =>
+      (await hook("post-tool-failure", { cwd: dir, session_id: SID, tool_name, tool_input: { command }, error })).stdout;
+    const refused = "Exit code 1\nerror [UNAUTHORIZED]: only human:/system: actors may --force";
+    for (const command of ["agent-flow close vault-w0xm3 --force --reason x", "node bin/agent-flow.js set-status af-1 done", "cd /x && agent-flow approve af-1"]) {
+      const out = JSON.parse(await fail(command, refused));
+      expect(out.hookSpecificOutput.hookEventName).toBe("PostToolUseFailure");
+      expect(out.hookSpecificOutput.additionalContext).toContain("flow_human_action");
+      expect(out.hookSpecificOutput.additionalContext).toContain("Don't ask them to run the command in another shell");
+      expect(out.hookSpecificOutput.permissionDecision).toBeUndefined();
+    }
+    // Other failures, other tools and other commands stay silent.
+    expect(await fail("agent-flow claim af-1", "Exit code 1\nerror [WIP_LIMIT]: already holds 1")).toBe("{}");
+    expect(await fail("npm test", refused)).toBe("{}");
+    expect(await fail("my-agent-flow-wrapper close", refused)).toBe("{}");
+    expect(await fail("agent-flow close af-1 --force", refused, "Edit")).toBe("{}");
+  });
+
   it("post-tool reminds once per session when committing or opening a PR without a ticket", async () => {
     const { dir, git } = repo();
     const bash = (event: string, command: string, sid = SID) =>

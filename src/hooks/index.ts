@@ -24,6 +24,7 @@ export const HOOK_EVENTS = [
   "session-start",
   "pre-tool",
   "post-tool",
+  "post-tool-failure",
   "stop",
   "stop-failure",
   "task-completed",
@@ -280,6 +281,28 @@ function postTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): Hook
   return json({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notes.join("\n") } });
 }
 
+const AGENT_FLOW_CLI_RE = /(^|[\s;&|(])(agent-flow|[\w./\\-]*bin[/\\]agent-flow\.js)(\s|$)/;
+
+/**
+ * An agent-flow command the agent ran was refused as UNAUTHORIZED (a --force, a status set, a human actor).
+ * Point it at the in-session approval dialog, so it doesn't hand the user a command for another shell.
+ */
+function postToolFailure(input: HookInput): HookResult {
+  const command = String((input.tool_input as { command?: unknown } | undefined)?.command ?? "");
+  const error = typeof input.error === "string" ? input.error : JSON.stringify(input.error ?? "");
+  if (input.tool_name !== "Bash" || !AGENT_FLOW_CLI_RE.test(command) || !error.includes("UNAUTHORIZED")) return SILENT;
+  return json({
+    hookSpecificOutput: {
+      hookEventName: "PostToolUseFailure",
+      additionalContext:
+        "agent-flow: only the user can do this, and they can do it from this session. Call the MCP tool " +
+        '`flow_human_action {id, action: "approve" | "close" | "set_status" | "unblock", reason, force?, status?}`: ' +
+        "it shows them an approval dialog you cannot answer, and acts if they accept. Don't ask them to run the command " +
+        "in another shell or with `!`; that runs as your actor and is refused the same way.",
+    },
+  });
+}
+
 function isInterrupted(resp: unknown): boolean {
   return !!resp && typeof resp === "object" && (resp as Record<string, unknown>).interrupted === true;
 }
@@ -407,6 +430,8 @@ export async function runHook(event: string, stdin: string, env: NodeJS.ProcessE
         return preTool(ws, input, env);
       case "post-tool":
         return postTool(ws, input, env);
+      case "post-tool-failure":
+        return postToolFailure(input);
       case "stop":
         return stop(ws, input, env);
       case "stop-failure":

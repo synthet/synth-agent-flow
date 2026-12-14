@@ -24,6 +24,26 @@ describe("plugin skills at user level", () => {
   });
 });
 
+describe("the user's authority stays in the session", () => {
+  it.each(skills.map((s) => [s.name, s] as const))("%s never sends the user to another shell for a tracker step", (_name, skill) => {
+    for (const line of skill.text.split("\n").filter((l) => /terminal|another shell|own shell|separate shell|PowerShell window/i.test(l))) {
+      expect(line).toMatch(/\b(never|don't|not|no one|nobody)\b/i);
+    }
+  });
+
+  it("the agent-flow skill routes every human-only step through flow_human_action, unblock included", () => {
+    const text = skills.find((s) => s.name === "agent-flow")!.text;
+    expect(text).toContain('flow_human_action {id, action: "approve" | "close" | "set_status" | "unblock"');
+    expect(text).toMatch(/UNAUTHORIZED.*switch to `flow_human_action`/);
+  });
+
+  it("needs-human is answered in-session, not a dead end", () => {
+    for (const name of ["loop", "review", "request-review", "status"]) {
+      expect(skills.find((s) => s.name === name)!.text).toContain('flow_human_action {id, action: "unblock", reason}');
+    }
+  });
+});
+
 describe("retro skill", () => {
   const retro = skills.find((s) => s.name === "retro");
 

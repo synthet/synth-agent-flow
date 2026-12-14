@@ -28,5 +28,5 @@ If it is your own ticket, use `task:request-review` instead.
 6. **Decide.**
    - Every criterion is Verified and the code is acceptable: `agent-flow approve <id>`.
    - Otherwise: `agent-flow reject <id> --reason "<specific, actionable list: what fails, where, what done looks like>"`.
-     After `maxAttempts` rejections the ticket escalates to `needs-human` automatically.
+     After `maxAttempts` rejections the ticket escalates to `needs-human` automatically. The author then asks the user in-session with `flow_human_action {id, action: "unblock", reason}`; no one needs a terminal for it.
 7. If the PR is open and approval is final, say so. Merging stays with a human unless the project says otherwise.

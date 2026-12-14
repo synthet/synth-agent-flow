@@ -483,7 +483,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
   async function askUser(message: string): Promise<HumanApproval> {
     if (!server.server.getClientCapabilities()?.elicitation) {
       throw new FlowError("UNAUTHORIZED", "this MCP client cannot show the user a confirmation dialog (no elicitation support), so an agent cannot act with their authority here", {
-        nextSteps: ["the user approves on the dashboard (agent-flow serve)", "or the user runs the command in a terminal where AGENT_FLOW_ACTOR is not set"],
+        nextSteps: ["the user approves on the dashboard (agent-flow serve); don't send them to a terminal"],
       });
     }
     let res: { action: string; content?: Record<string, unknown> };
@@ -495,7 +495,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
             message,
             requestedSchema: {
               type: "object",
-              properties: { confirm: { type: "boolean", title: "I approve this", description: "Tick to let the agent do this as you", default: false } },
+              properties: { confirm: { type: "boolean", title: "I approve this", description: "Accept to let the agent do this as you; Decline refuses", default: true } },
               required: ["confirm"],
             },
           },
@@ -504,10 +504,13 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         { timeout: 15 * 60_000 },
       );
     } catch (err) {
-      throw new FlowError("UNAUTHORIZED", `the user was not asked or did not answer: ${err instanceof Error ? err.message : String(err)}`);
+      throw new FlowError("UNAUTHORIZED", `the user was not asked or did not answer: ${err instanceof Error ? err.message : String(err)}`, {
+        nextSteps: ["the dialog shows only in this session: tell the user it is waiting here, then call flow_human_action again"],
+      });
     }
-    if (res.action !== "accept" || res.content?.confirm !== true) {
-      throw new FlowError("UNAUTHORIZED", `the user did not approve (${res.action === "accept" ? "the box was left unticked" : res.action})`);
+    // Accept is the approval. An explicit No in the form still refuses, as do decline and cancel.
+    if (res.action !== "accept" || res.content?.confirm === false) {
+      throw new FlowError("UNAUTHORIZED", `the user did not approve (${res.action === "accept" ? "they set the box to No" : res.action})`);
     }
     return { by: localHuman(), via: "mcp-elicitation" };
   }
@@ -517,12 +520,13 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
     {
       title: "Act with the user's approval",
       description:
-        "For what only the user may do: approve a ticket as them (also your own), close with force past the review gate, or set a status directly. " +
+        "For what only the user may do: approve a ticket as them (also your own), close with force past the review gate, set a status directly, " +
+        "or unblock a ticket as them, which also answers a needs-human escalation. " +
         "The server shows the user a confirmation dialog and acts only if they tick it; you cannot answer it. The event keeps you as the actor and " +
         "records who approved. Use this instead of asking the user to run agent-flow in a terminal.",
       inputSchema: {
         id,
-        action: z.enum(["approve", "close", "set_status"]),
+        action: z.enum(["approve", "close", "set_status", "unblock"]),
         reason: z.string().min(3).max(2000).describe("Why, in one or two sentences; shown to the user in the dialog"),
         force: z.boolean().optional().describe("approve/close: skip the gates (unverified criteria, the review gate)"),
         status: z.enum(STATUSES).optional().describe("set_status: the status to set"),
@@ -534,7 +538,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       const requester = who(a.actor);
       const store = workspace().store;
       if (a.action === "set_status" ? !a.status : a.status) throw new FlowError("INVALID_ARGUMENT", "status goes with action set_status, and only with it");
-      if (a.action === "set_status" && a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
+      if ((a.action === "set_status" || a.action === "unblock") && a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
       const t = store.get(a.id);
       // Don't ask the user for something the store will refuse anyway; the store still checks it.
       if (a.action !== "set_status" && !canTransition(a.action, t.status)) {
@@ -554,11 +558,13 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       const what =
         a.action === "set_status"
           ? `set ${t.id} to ${a.status}`
+          : a.action === "unblock"
+          ? `unblock ${t.id}${t.labels.includes("needs-human") ? ", answering its needs-human escalation" : ""}`
           : `${a.action} ${t.id}${a.force ? ` with force, skipping the gates${unverified.length ? ` (unverified: ${unverified.join(", ")})` : ""}` : ""}`;
       const humanApproval =
         actorKind(requester) === "agent"
           ? await askUser(
-              [`${requester} asks to ${what} as you.`, `Ticket: ${t.id} "${flat(t.title, 120)}", now ${t.status}.`, `Agent's reason: ${flat(a.reason, 300)}`].join("\n"),
+              [`${requester} asks to ${what} as you. Accept approves; Decline refuses.`, `Ticket: ${t.id} "${flat(t.title, 120)}", now ${t.status}.`, `Agent's reason: ${flat(a.reason, 300)}`].join("\n"),
             )
           : undefined;
       if (a.action === "set_status") return store.setStatusAdmin(t.id, a.status!, requester, a.reason, { humanApproval });

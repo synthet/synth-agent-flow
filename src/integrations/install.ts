@@ -78,6 +78,7 @@ const HOOKS: Array<[string, string, string | null, number]> = [
   ["SessionStart", "session-start", "startup|resume|clear|compact", 20],
   ["PreToolUse", "pre-tool", "Bash", 10],
   ["PostToolUse", "post-tool", "Bash|Edit|Write|MultiEdit", 15],
+  ["PostToolUseFailure", "post-tool-failure", "Bash", 10],
   ["Stop", "stop", null, 20],
   ["StopFailure", "stop-failure", null, 10],
   ["TaskCompleted", "task-completed", null, 900],
