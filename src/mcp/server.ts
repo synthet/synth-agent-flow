@@ -530,7 +530,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         reason: z.string().min(3).max(2000).describe("Why, in one or two sentences; shown to the user in the dialog"),
         force: z.boolean().optional().describe("approve/close: skip the gates (unverified criteria, the review gate)"),
         status: z.enum(STATUSES).optional().describe("set_status: the status to set"),
-        text: z.string().min(1).max(2000).optional().describe("ac_add: the criterion; note: the user's decision, in their words"),
+        text: z.string().min(1).max(600).optional().describe("ac_add: the criterion; note: the user's decision, in their words (shown to them in full)"),
         ac_id: z.string().regex(/^AC-\d+$/).optional().describe("ac_verdict: the criterion"),
         verdict: z.enum(["Verified", "Failed", "Unknown", "Waived"]).optional().describe("ac_verdict: Waived sets the criterion aside"),
         actor,
@@ -550,16 +550,18 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
           : Promise.resolve(undefined);
       if (a.action === "ac_add" || a.action === "ac_verdict" || a.action === "note") {
         if (a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
+        // What is stored must be what the user saw: the verdict's reason becomes its evidence, so it is shown whole too.
+        if (a.action === "ac_verdict" && a.reason.length > 600) throw new FlowError("INVALID_ARGUMENT", "keep the reason to 600 characters: the user sees it whole and it becomes the evidence");
         if (a.action !== "ac_verdict" && (a.ac_id || a.verdict)) throw new FlowError("INVALID_ARGUMENT", "ac_id and verdict go with action ac_verdict");
         const t = store.get(a.id);
         if (a.action === "ac_add") {
           if (!a.text) throw new FlowError("INVALID_ARGUMENT", "text is required for ac_add");
-          const humanApproval = await ask("add an acceptance criterion", t, [`New criterion: ${flat(a.text, 600)}`]);
+          const humanApproval = await ask("add an acceptance criterion", t, [`New criterion: ${flat(a.text, 1000)}`]);
           return store.addAcceptance(t.id, a.text, requester, undefined, { humanApproval });
         }
         if (a.action === "note") {
           if (!a.text) throw new FlowError("INVALID_ARGUMENT", "text is required for note");
-          const humanApproval = await ask("record your decision as a note", t, [`Note: ${flat(a.text, 600)}`]);
+          const humanApproval = await ask("record your decision as a note", t, [`Note: ${flat(a.text, 1000)}`]);
           return store.comment(t.id, "note", a.text, requester, { humanApproval });
         }
         if (a.text) throw new FlowError("INVALID_ARGUMENT", "text goes with ac_add and note; the reason is the verdict's evidence");
@@ -567,7 +569,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         // Don't ask the user about a criterion that does not exist.
         const ac = store.detail(t.id, { events: 0 }).acceptance.find((x) => x.ac_id === a.ac_id);
         if (!ac) throw new FlowError("NOT_FOUND", `${a.ac_id} not found on ${t.id}`);
-        const humanApproval = await ask(`mark ${ac.ac_id} ${a.verdict}`, t, [`${ac.ac_id}: ${flat(ac.text, 300)}`]);
+        const humanApproval = await ask(`mark ${ac.ac_id} ${a.verdict}`, t, [`${ac.ac_id}: ${flat(ac.text, 1000)}`, `Reason, recorded as the evidence: ${flat(a.reason, 1000)}`]);
         return store.verifyAcceptance(t.id, ac.ac_id, a.verdict, a.reason, requester, { humanApproval });
       }
       if (a.text || a.ac_id || a.verdict) throw new FlowError("INVALID_ARGUMENT", "text, ac_id and verdict go with ac_add, ac_verdict and note");

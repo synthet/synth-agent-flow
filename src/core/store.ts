@@ -653,6 +653,12 @@ export class FlowStore {
     if (!["note", "handoff", "review", "system"].includes(kind)) throw new FlowError("INVALID_ARGUMENT", `bad comment kind ${kind}`);
     const approval = checkedApproval(opts.humanApproval);
     if (approval && kind !== "note") throw new FlowError("INVALID_ARGUMENT", "an owner decision is a note");
+    // Only the store writes the marker: an agent typing it would pass its own words off as the owner's.
+    if (!approval && actorKind(actor) !== "human" && body.trimStart().startsWith(OWNER_DECISION_PREFIX)) {
+      throw new FlowError("UNAUTHORIZED", "only a note the user approved can be marked as an owner decision", {
+        nextSteps: ["ask the user: flow_human_action {action: \"note\"} shows them a dialog"],
+      });
+    }
     // The agent stays the comment's actor; the prefix carries the owner's approval into show, the brief and exports.
     const text = approval ? `${OWNER_DECISION_PREFIX}${approval.by} via ${approval.via}] ${body}` : body;
     return this.tx(() => {
@@ -667,6 +673,22 @@ export class FlowStore {
       });
       return c;
     });
+  }
+
+  /**
+   * Ids of the notes a human approved as their own decision. Read from the append-only event log, which only
+   * `comment()` with a checked approval writes, never from the note's text.
+   */
+  ownerDecisionIds(id: string): Set<number> {
+    const rows = this.db
+      .prepare("SELECT actor, payload FROM events WHERE ticket_id = ? AND action = 'comment.added' ORDER BY seq")
+      .all(id) as Array<{ actor: string; payload: string }>;
+    const ids = new Set<number>();
+    for (const r of rows) {
+      const p = json<{ comment_id?: number; owner_decision?: boolean; approved_by?: string }>(r.payload, {});
+      if (p.owner_decision === true && typeof p.comment_id === "number" && p.approved_by && actorKind(p.approved_by) === "human") ids.add(p.comment_id);
+    }
+    return ids;
   }
 
   private insertComment(id: string, kind: CommentKind, actor: string, body: string): Comment {
