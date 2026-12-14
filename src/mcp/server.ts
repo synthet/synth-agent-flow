@@ -508,9 +508,9 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         nextSteps: ["the dialog shows only in this session: tell the user it is waiting here, then call flow_human_action again"],
       });
     }
-    // Accept is the approval. An explicit No in the form still refuses, as do decline and cancel.
-    if (res.action !== "accept" || res.content?.confirm === false) {
-      throw new FlowError("UNAUTHORIZED", `the user did not approve (${res.action === "accept" ? "they set the box to No" : res.action})`);
+    // The box defaults to Yes, so Accept as shown approves. An accept without it (an empty or auto-filled answer) is not an approval.
+    if (res.action !== "accept" || res.content?.confirm !== true) {
+      throw new FlowError("UNAUTHORIZED", `the user did not approve (${res.action === "accept" ? "the box was not Yes" : res.action})`);
     }
     return { by: localHuman(), via: "mcp-elicitation" };
   }

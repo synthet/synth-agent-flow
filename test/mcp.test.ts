@@ -284,6 +284,8 @@ describe("flow_human_action asks the user in a dialog", () => {
     ["declines", { action: "decline" } as ElicitResult],
     ["cancels", { action: "cancel" } as ElicitResult],
     ["accepts with the box set to No", { action: "accept", content: { confirm: false } } as ElicitResult],
+    ["accepts with no form content", { action: "accept" } as ElicitResult],
+    ["accepts with an empty form", { action: "accept", content: {} } as ElicitResult],
   ])("refuses and writes nothing when the user %s", async (_what, answer) => {
     const { call, store, asked, inReview } = await connectAsking(answer);
     const id = await inReview();
@@ -331,15 +333,12 @@ describe("flow_human_action asks the user in a dialog", () => {
     expect(store.get(id).status).toBe("review");
   });
 
-  it.each([
-    ["Accept with the box left at Yes", { action: "accept", content: { confirm: true } } as ElicitResult],
-    ["Accept with no form content", { action: "accept" } as ElicitResult],
-    ["Accept with an empty form", { action: "accept", content: {} } as ElicitResult],
-  ])("approves on %s", async (_what, answer) => {
-    const { call, store, asked, inReview } = await connectAsking(answer);
+  it("approves on Accept with the box left at its default, Yes", async () => {
+    const { call, store, asked, inReview } = await connectAsking(yes);
     const id = await inReview();
     expect((await call("flow_human_action", { id, action: "approve", reason: "please" })).data.status).toBe("done");
     expect(asked[0].message).toContain("Accept approves; Decline refuses.");
+    expect((asked[0] as unknown as { requestedSchema: { properties: { confirm: { default: boolean } } } }).requestedSchema.properties.confirm.default).toBe(true);
     expect(store.get(id).status).toBe("done");
   });
 
