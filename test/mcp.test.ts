@@ -486,6 +486,23 @@ describe("flow_human_action records the owner's criteria and decisions", () => {
     expect(shown).toMatch(/\[note · owner decision\][^\n]*\n\s+\[owner decision, approved by human:owner via mcp-elicitation\] keep flow: and task:/);
   });
 
+  it("refuses, before any dialog, to waive a criterion too long to show whole", async () => {
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Charter", ready: true })).data;
+    store.addAcceptance(t.id, `${"x".repeat(1000)} TAIL: and ship the secret feature`, "claude:mcp-test");
+    const res = await call("flow_human_action", { id: t.id, action: "ac_verdict", ac_id: "AC-1", verdict: "Waived", reason: "replaced" });
+    expect(res.data.error.code).toBe("INVALID_ARGUMENT");
+    expect(asked).toHaveLength(0);
+    expect(store.detail(t.id).acceptance[0].verdict).toBe("Unknown");
+    expect(store.events({ ticketId: t.id }).some((e) => e.action === "ac.verified")).toBe(false);
+    // Exactly 1000 characters still fits, and the dialog shows it whole.
+    const u = (await call("flow_create", { title: "Charter", ready: true })).data;
+    const fits = "y".repeat(1000);
+    store.addAcceptance(u.id, fits, "claude:mcp-test");
+    expect((await call("flow_human_action", { id: u.id, action: "ac_verdict", ac_id: "AC-1", verdict: "Waived", reason: "replaced" })).data.verdict).toBe("Waived");
+    expect(asked[0].message).toContain(`AC-1: ${fits}\n`);
+  });
+
   it("records a waiver only on the criterion text the user saw", async () => {
     owner();
     let id = "";

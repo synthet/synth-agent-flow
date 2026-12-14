@@ -569,6 +569,10 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         // Don't ask the user about a criterion that does not exist.
         const ac = store.detail(t.id, { events: 0 }).acceptance.find((x) => x.ac_id === a.ac_id);
         if (!ac) throw new FlowError("NOT_FOUND", `${a.ac_id} not found on ${t.id}`);
+        // The user must see the whole criterion they are deciding on; don't let a long one be cut short in the dialog.
+        if (ac.text.replace(/\s+/g, " ").trim().length > 1000) {
+          throw new FlowError("INVALID_ARGUMENT", `${ac.ac_id} is longer than the dialog can show (1000 characters); shorten it first, or the user records the verdict in a terminal`);
+        }
         const humanApproval = await ask(`mark ${ac.ac_id} ${a.verdict}`, t, [`${ac.ac_id}: ${flat(ac.text, 1000)}`, `Reason, recorded as the evidence: ${flat(a.reason, 1000)}`]);
         // The verdict lands only on the text the user saw: the criterion may be rewritten while the dialog is open.
         return store.verifyAcceptance(t.id, ac.ac_id, a.verdict, a.reason, requester, { humanApproval, expectText: ac.text });
