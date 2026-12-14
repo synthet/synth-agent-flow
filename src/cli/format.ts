@@ -67,7 +67,11 @@ export function ticketDetail(t: TicketDetail): string {
   if (t.children.length) out.push("", bold("Children"), ...t.children.map((d) => `  ${d.id} (${d.status}) ${d.title}`));
   if (t.comments.length) {
     out.push("", bold("Notes"));
-    for (const cm of t.comments.slice(-10)) out.push(`  [${cm.kind}] ${dim(`${cm.actor} ${cm.created_at}`)}\n    ${cm.body.replace(/\n/g, "\n    ")}`);
+    for (const cm of t.comments.slice(-10)) {
+      // owner_decision comes from the event log, not the text, so a note can't promote itself.
+      const kind = cm.owner_decision ? `${cm.kind} · owner decision` : cm.kind;
+      out.push(`  [${kind}] ${dim(`${cm.actor} ${cm.created_at}`)}\n    ${cm.body.replace(/\n/g, "\n    ")}`);
+    }
   }
   if (t.sessions.length) {
     out.push("", bold("Sessions"));

@@ -75,6 +75,12 @@ function approvedBy(a: HumanApproval | null): { approved_by?: string; via?: stri
 /** Prefix of a note an agent recorded with the user's approval: the owner's own decision, visible wherever notes are shown. */
 export const OWNER_DECISION_PREFIX = "[owner decision, approved by ";
 
+/** Does the text contain the owner-decision marker anywhere, ignoring case, whitespace and invisible format characters? */
+function mentionsOwnerDecision(body: string): boolean {
+  const squash = (s: string) => s.normalize("NFKC").replace(/[\p{Cf}\s]/gu, "").toLowerCase();
+  return squash(body).includes(squash("[owner decision"));
+}
+
 /** A humanApproval counts only when a human gave it. */
 function checkedApproval(a: HumanApproval | undefined): HumanApproval | null {
   if (!a) return null;
@@ -311,7 +317,9 @@ export class FlowStore {
     const children = ref(
       "SELECT t.id, d.kind, t.title, t.status FROM deps d JOIN tickets t ON t.id = d.ticket_id WHERE d.depends_on = ? AND d.kind = 'parent'",
     );
-    const comments = this.comments(id);
+    // The owner-decision flag comes from the event log's record of a human approval, never from the note's text.
+    const decided = this.ownerDecisionIds(id);
+    const comments = this.comments(id).map((c) => (decided.has(c.id) ? { ...c, owner_decision: true } : c));
     const sessions = this.sessions(id);
     const events = this.events({ ticketId: id, limit: opts.events ?? 100, order: "desc" }).reverse();
     return { ...ticket, acceptance, depends_on, dependents, children, comments, sessions, events };
@@ -577,7 +585,8 @@ export class FlowStore {
     verdict: Verdict,
     evidence: string | null,
     actor: string,
-    opts: { humanApproval?: HumanApproval } = {},
+    /** `expectText`: the criterion's text the approver saw; the verdict lands only if it is still that text. */
+    opts: { humanApproval?: HumanApproval; expectText?: string } = {},
   ): AcceptanceCriterion {
     if (!["Verified", "Failed", "Unknown", "Waived"].includes(verdict)) throw new FlowError("INVALID_ARGUMENT", `bad verdict ${verdict}`);
     if (verdict === "Verified" && !evidence?.trim()) {
@@ -593,6 +602,15 @@ export class FlowStore {
       if (!evidence?.trim()) throw new FlowError("INVALID_ARGUMENT", "Waived needs a reason (--evidence)");
     }
     return this.tx(() => {
+      if (opts.expectText !== undefined) {
+        const cur = this.db.prepare("SELECT text FROM acceptance_criteria WHERE ticket_id = ? AND ac_id = ?").get(id, acId) as { text: string } | undefined;
+        if (!cur) throw new FlowError("NOT_FOUND", `${acId} not found on ${id}`);
+        if (cur.text !== opts.expectText) {
+          throw new FlowError("VERSION_CONFLICT", `${acId} on ${id} changed after it was shown for approval; nothing recorded`, {
+            nextSteps: ["show the user the current criterion and ask again"],
+          });
+        }
+      }
       const res = this.db
         .prepare("UPDATE acceptance_criteria SET verdict = ?, evidence = ?, updated_at = ? WHERE ticket_id = ? AND ac_id = ?")
         .run(verdict, evidence, this.now(), id, acId);
@@ -654,7 +672,7 @@ export class FlowStore {
     const approval = checkedApproval(opts.humanApproval);
     if (approval && kind !== "note") throw new FlowError("INVALID_ARGUMENT", "an owner decision is a note");
     // Only the store writes the marker: an agent typing it would pass its own words off as the owner's.
-    if (!approval && actorKind(actor) !== "human" && body.trimStart().startsWith(OWNER_DECISION_PREFIX)) {
+    if (!approval && actorKind(actor) !== "human" && mentionsOwnerDecision(body)) {
       throw new FlowError("UNAUTHORIZED", "only a note the user approved can be marked as an owner decision", {
         nextSteps: ["ask the user: flow_human_action {action: \"note\"} shows them a dialog"],
       });

@@ -63,6 +63,8 @@ export interface Comment {
   actor: string;
   body: string;
   created_at: string;
+  /** Set by `detail()` when the event log records that a human approved this note as their decision. */
+  owner_decision?: boolean;
 }
 
 export interface SessionRecord {

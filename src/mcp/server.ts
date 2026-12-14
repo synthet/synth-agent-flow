@@ -570,7 +570,8 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         const ac = store.detail(t.id, { events: 0 }).acceptance.find((x) => x.ac_id === a.ac_id);
         if (!ac) throw new FlowError("NOT_FOUND", `${a.ac_id} not found on ${t.id}`);
         const humanApproval = await ask(`mark ${ac.ac_id} ${a.verdict}`, t, [`${ac.ac_id}: ${flat(ac.text, 1000)}`, `Reason, recorded as the evidence: ${flat(a.reason, 1000)}`]);
-        return store.verifyAcceptance(t.id, ac.ac_id, a.verdict, a.reason, requester, { humanApproval });
+        // The verdict lands only on the text the user saw: the criterion may be rewritten while the dialog is open.
+        return store.verifyAcceptance(t.id, ac.ac_id, a.verdict, a.reason, requester, { humanApproval, expectText: ac.text });
       }
       if (a.text || a.ac_id || a.verdict) throw new FlowError("INVALID_ARGUMENT", "text, ac_id and verdict go with ac_add, ac_verdict and note");
       const t = store.get(a.id);
