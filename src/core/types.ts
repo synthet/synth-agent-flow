@@ -3,7 +3,8 @@ import type { Status } from "./config.js";
 export type ActorKind = "agent" | "human" | "system";
 export type DepKind = "blocks" | "parent" | "discovered-from";
 export type CommentKind = "note" | "handoff" | "review" | "system";
-export type Verdict = "Verified" | "Failed" | "Unknown";
+/** `Waived`: the owner set the criterion aside with a reason (a human, or an agent with their approval); it needs no reviewer verdict. */
+export type Verdict = "Verified" | "Failed" | "Unknown" | "Waived";
 
 export interface Ticket {
   id: string;

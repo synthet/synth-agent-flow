@@ -393,7 +393,9 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
     "flow_ac",
     {
       title: "Acceptance criteria",
-      description: "op=add (text) or op=verify (ac_id, verdict Verified|Failed|Unknown, evidence — required for Verified).",
+      description:
+        "op=add (text) or op=verify (ac_id, verdict Verified|Failed|Unknown, evidence — required for Verified). " +
+        "Changing the criteria or waiving one on the user's say-so goes through flow_human_action (ac_add, ac_verdict), which asks them.",
       inputSchema: {
         id,
         op: z.enum(["add", "verify"]),
@@ -517,15 +519,20 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
     {
       title: "Act with the user's approval",
       description:
-        "For what only the user may do: approve a ticket as them (also your own), close with force past the review gate, or set a status directly. " +
+        "For what only the user may do: approve a ticket as them (also your own), close with force past the review gate, set a status directly, " +
+        "add an acceptance criterion (ac_add, text), record a verdict on one including Waived to set it aside (ac_verdict, ac_id, verdict; the reason is the evidence), " +
+        "or record their decision as a note (note, text). " +
         "The server shows the user a confirmation dialog and acts only if they tick it; you cannot answer it. The event keeps you as the actor and " +
         "records who approved. Use this instead of asking the user to run agent-flow in a terminal.",
       inputSchema: {
         id,
-        action: z.enum(["approve", "close", "set_status"]),
+        action: z.enum(["approve", "close", "set_status", "ac_add", "ac_verdict", "note"]),
         reason: z.string().min(3).max(2000).describe("Why, in one or two sentences; shown to the user in the dialog"),
         force: z.boolean().optional().describe("approve/close: skip the gates (unverified criteria, the review gate)"),
         status: z.enum(STATUSES).optional().describe("set_status: the status to set"),
+        text: z.string().min(1).max(2000).optional().describe("ac_add: the criterion; note: the user's decision, in their words"),
+        ac_id: z.string().regex(/^AC-\d+$/).optional().describe("ac_verdict: the criterion"),
+        verdict: z.enum(["Verified", "Failed", "Unknown", "Waived"]).optional().describe("ac_verdict: Waived sets the criterion aside"),
         actor,
       },
       annotations: DESTRUCTIVE,
@@ -535,6 +542,35 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       const store = workspace().store;
       if (a.action === "set_status" ? !a.status : a.status) throw new FlowError("INVALID_ARGUMENT", "status goes with action set_status, and only with it");
       if (a.action === "set_status" && a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
+      // The title, reason and text are agent-written: keep them on one capped line each, so they can't bury the action line.
+      const flat = (s: string, max: number) => { const one = s.replace(/\s+/g, " ").trim(); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
+      const ask = (what: string, t: { id: string; title: string; status: string }, extra: string[] = []) =>
+        actorKind(requester) === "agent"
+          ? askUser([`${requester} asks to ${what} as you.`, `Ticket: ${t.id} "${flat(t.title, 120)}", now ${t.status}.`, ...extra, `Agent's reason: ${flat(a.reason, 300)}`].join("\n"))
+          : Promise.resolve(undefined);
+      if (a.action === "ac_add" || a.action === "ac_verdict" || a.action === "note") {
+        if (a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
+        if (a.action !== "ac_verdict" && (a.ac_id || a.verdict)) throw new FlowError("INVALID_ARGUMENT", "ac_id and verdict go with action ac_verdict");
+        const t = store.get(a.id);
+        if (a.action === "ac_add") {
+          if (!a.text) throw new FlowError("INVALID_ARGUMENT", "text is required for ac_add");
+          const humanApproval = await ask("add an acceptance criterion", t, [`New criterion: ${flat(a.text, 600)}`]);
+          return store.addAcceptance(t.id, a.text, requester, undefined, { humanApproval });
+        }
+        if (a.action === "note") {
+          if (!a.text) throw new FlowError("INVALID_ARGUMENT", "text is required for note");
+          const humanApproval = await ask("record your decision as a note", t, [`Note: ${flat(a.text, 600)}`]);
+          return store.comment(t.id, "note", a.text, requester, { humanApproval });
+        }
+        if (a.text) throw new FlowError("INVALID_ARGUMENT", "text goes with ac_add and note; the reason is the verdict's evidence");
+        if (!a.ac_id || !a.verdict) throw new FlowError("INVALID_ARGUMENT", "ac_id and verdict are required for ac_verdict");
+        // Don't ask the user about a criterion that does not exist.
+        const ac = store.detail(t.id, { events: 0 }).acceptance.find((x) => x.ac_id === a.ac_id);
+        if (!ac) throw new FlowError("NOT_FOUND", `${a.ac_id} not found on ${t.id}`);
+        const humanApproval = await ask(`mark ${ac.ac_id} ${a.verdict}`, t, [`${ac.ac_id}: ${flat(ac.text, 300)}`]);
+        return store.verifyAcceptance(t.id, ac.ac_id, a.verdict, a.reason, requester, { humanApproval });
+      }
+      if (a.text || a.ac_id || a.verdict) throw new FlowError("INVALID_ARGUMENT", "text, ac_id and verdict go with ac_add, ac_verdict and note");
       const t = store.get(a.id);
       // Don't ask the user for something the store will refuse anyway; the store still checks it.
       if (a.action !== "set_status" && !canTransition(a.action, t.status)) {
@@ -542,9 +578,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
           nextSteps: [`flow_human_action {"id":"${t.id}","action":"set_status","status":"done","reason":"…"} sets it directly`],
         });
       }
-      // The title and reason are agent-written: keep them on one capped line each, so they can't bury the action line.
-      const flat = (s: string, max: number) => { const one = s.replace(/\s+/g, " ").trim(); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
-      const unverified = store.detail(t.id, { events: 0 }).acceptance.filter((x) => x.verdict !== "Verified").map((x) => x.ac_id);
+      const unverified = store.detail(t.id, { events: 0 }).acceptance.filter((x) => x.verdict !== "Verified" && x.verdict !== "Waived").map((x) => x.ac_id);
       if (a.action === "approve" && !a.force && unverified.length) {
         throw new FlowError("GATE_FAILED", `acceptance criteria not verified: ${unverified.join(", ")}`, {
           details: { unverified },
@@ -555,12 +589,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         a.action === "set_status"
           ? `set ${t.id} to ${a.status}`
           : `${a.action} ${t.id}${a.force ? ` with force, skipping the gates${unverified.length ? ` (unverified: ${unverified.join(", ")})` : ""}` : ""}`;
-      const humanApproval =
-        actorKind(requester) === "agent"
-          ? await askUser(
-              [`${requester} asks to ${what} as you.`, `Ticket: ${t.id} "${flat(t.title, 120)}", now ${t.status}.`, `Agent's reason: ${flat(a.reason, 300)}`].join("\n"),
-            )
-          : undefined;
+      const humanApproval = await ask(what, t);
       if (a.action === "set_status") return store.setStatusAdmin(t.id, a.status!, requester, a.reason, { humanApproval });
       return store.transition(t.id, a.action, requester, { reason: a.reason, force: a.force, humanApproval });
     }),

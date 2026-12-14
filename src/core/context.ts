@@ -57,7 +57,7 @@ export function ticketBlock(t: TicketDetail): string[] {
   if (t.body.trim()) out.push("", "### Spec", t.body.trim());
   if (t.acceptance.length) {
     out.push("", "### Acceptance criteria (Done when)");
-    for (const a of t.acceptance) out.push(`- [${a.verdict === "Verified" ? "x" : a.verdict === "Failed" ? "!" : " "}] ${a.ac_id}: ${a.text}${a.evidence ? ` — evidence: ${a.evidence}` : ""}`);
+    for (const a of t.acceptance) out.push(`- [${a.verdict === "Verified" ? "x" : a.verdict === "Failed" ? "!" : a.verdict === "Waived" ? "~" : " "}] ${a.ac_id}: ${a.text}${a.evidence ? ` — evidence: ${a.evidence}` : ""}`);
   }
   const open = t.depends_on.filter((d) => d.kind === "blocks" && d.status !== "done" && d.status !== "cancelled");
   if (open.length) out.push("", `Waiting on: ${open.map((d) => `${d.id} (${d.status})`).join(", ")}`);

@@ -67,6 +67,14 @@ export interface HumanApproval {
   via: string;
 }
 
+/** Event payload fields that record a human's approval beside the agent actor. */
+function approvedBy(a: HumanApproval | null): { approved_by?: string; via?: string } {
+  return a ? { approved_by: a.by, via: a.via } : {};
+}
+
+/** Prefix of a note an agent recorded with the user's approval: the owner's own decision, visible wherever notes are shown. */
+export const OWNER_DECISION_PREFIX = "[owner decision, approved by ";
+
 /** A humanApproval counts only when a human gave it. */
 function checkedApproval(a: HumanApproval | undefined): HumanApproval | null {
   if (!a) return null;
@@ -224,7 +232,7 @@ export class FlowStore {
       .all(...ids) as Array<{ ticket_id: string; depends_on: string; kind: string; status: string }>;
     const acs = this.db
       .prepare(
-        `SELECT ticket_id, COUNT(*) AS total, SUM(verdict = 'Verified') AS verified FROM acceptance_criteria
+        `SELECT ticket_id, COUNT(*) AS total, SUM(verdict IN ('Verified','Waived')) AS verified FROM acceptance_criteria
          WHERE ticket_id IN (${marks}) GROUP BY ticket_id`,
       )
       .all(...ids) as Array<{ ticket_id: string; total: number; verified: number }>;
@@ -544,7 +552,8 @@ export class FlowStore {
     });
   }
 
-  addAcceptance(id: string, text: string, actor: string, acId?: string): AcceptanceCriterion {
+  addAcceptance(id: string, text: string, actor: string, acId?: string, opts: { humanApproval?: HumanApproval } = {}): AcceptanceCriterion {
+    const approval = checkedApproval(opts.humanApproval);
     return this.tx(() => {
       this.row(id);
       const count = (this.db.prepare("SELECT COUNT(*) AS n FROM acceptance_criteria WHERE ticket_id = ?").get(id) as { n: number }).n;
@@ -553,16 +562,35 @@ export class FlowStore {
         .prepare("INSERT OR REPLACE INTO acceptance_criteria (ticket_id, ac_id, text, updated_at) VALUES (?,?,?,?)")
         .run(id, ac, text, this.now());
       this.touch(id);
-      this.emit("ac.added", actor, id, { ac_id: ac, text });
+      this.emit("ac.added", actor, id, { ac_id: ac, text, ...approvedBy(approval) });
       return this.detail(id).acceptance.find((a) => a.ac_id === ac)!;
     });
   }
 
-  /** Record a verdict. `Verified` requires evidence (framework validate-implementation rule). */
-  verifyAcceptance(id: string, acId: string, verdict: Verdict, evidence: string | null, actor: string): AcceptanceCriterion {
-    if (!["Verified", "Failed", "Unknown"].includes(verdict)) throw new FlowError("INVALID_ARGUMENT", `bad verdict ${verdict}`);
+  /**
+   * Record a verdict. `Verified` requires evidence (framework validate-implementation rule). `Waived` is the owner's call: only a
+   * human, or an agent carrying their approval, may set it, and the evidence is the reason.
+   */
+  verifyAcceptance(
+    id: string,
+    acId: string,
+    verdict: Verdict,
+    evidence: string | null,
+    actor: string,
+    opts: { humanApproval?: HumanApproval } = {},
+  ): AcceptanceCriterion {
+    if (!["Verified", "Failed", "Unknown", "Waived"].includes(verdict)) throw new FlowError("INVALID_ARGUMENT", `bad verdict ${verdict}`);
     if (verdict === "Verified" && !evidence?.trim()) {
       throw new FlowError("INVALID_ARGUMENT", "Verified needs evidence (test output, command, file:line)");
+    }
+    const approval = checkedApproval(opts.humanApproval);
+    if (verdict === "Waived") {
+      if (actorKind(actor) !== "human" && !approval) {
+        throw new FlowError("UNAUTHORIZED", "only the owner can waive a criterion", {
+          nextSteps: ["ask the user: flow_human_action {action: \"ac_verdict\", verdict: \"Waived\"} shows them a dialog", "or the user runs agent-flow ac verify … --verdict Waived in their own terminal"],
+        });
+      }
+      if (!evidence?.trim()) throw new FlowError("INVALID_ARGUMENT", "Waived needs a reason (--evidence)");
     }
     return this.tx(() => {
       const res = this.db
@@ -570,7 +598,7 @@ export class FlowStore {
         .run(verdict, evidence, this.now(), id, acId);
       if (res.changes !== 1) throw new FlowError("NOT_FOUND", `${acId} not found on ${id}`);
       this.touch(id);
-      this.emit("ac.verified", actor, id, { ac_id: acId, verdict });
+      this.emit("ac.verified", actor, id, { ac_id: acId, verdict, ...approvedBy(approval) });
       return this.detail(id).acceptance.find((a) => a.ac_id === acId)!;
     });
   }
@@ -620,14 +648,23 @@ export class FlowStore {
     return false;
   }
 
-  comment(id: string, kind: CommentKind, body: string, actor: string): Comment {
+  comment(id: string, kind: CommentKind, body: string, actor: string, opts: { humanApproval?: HumanApproval } = {}): Comment {
     if (!body.trim()) throw new FlowError("INVALID_ARGUMENT", "comment body is empty");
     if (!["note", "handoff", "review", "system"].includes(kind)) throw new FlowError("INVALID_ARGUMENT", `bad comment kind ${kind}`);
+    const approval = checkedApproval(opts.humanApproval);
+    if (approval && kind !== "note") throw new FlowError("INVALID_ARGUMENT", "an owner decision is a note");
+    // The agent stays the comment's actor; the prefix carries the owner's approval into show, the brief and exports.
+    const text = approval ? `${OWNER_DECISION_PREFIX}${approval.by} via ${approval.via}] ${body}` : body;
     return this.tx(() => {
       this.row(id);
-      const c = this.insertComment(id, kind, actor, body);
+      const c = this.insertComment(id, kind, actor, text);
       this.touch(id);
-      this.emit(kind === "handoff" ? "handoff.written" : "comment.added", actor, id, { kind, comment_id: c.id, length: body.length });
+      this.emit(kind === "handoff" ? "handoff.written" : "comment.added", actor, id, {
+        kind,
+        comment_id: c.id,
+        length: text.length,
+        ...(approval ? { owner_decision: true, ...approvedBy(approval) } : {}),
+      });
       return c;
     });
   }
@@ -836,7 +873,7 @@ export class FlowStore {
           }
           // A human approves on the owner's evidence, also when an agent asked them to.
           if (this.config.independentReview && actorKind(actor) !== "human" && !approval && !force) this.checkIndependentReview(t, actor);
-          const unverified = this.detail(id).acceptance.filter((a) => a.verdict !== "Verified");
+          const unverified = this.detail(id).acceptance.filter((a) => a.verdict !== "Verified" && a.verdict !== "Waived");
           if (unverified.length && !force) {
             throw new FlowError("GATE_FAILED", `acceptance criteria not verified: ${unverified.map((a) => a.ac_id).join(", ")}`, {
               details: { unverified: unverified.map((a) => a.ac_id) },
@@ -915,6 +952,8 @@ export class FlowStore {
     }
     const notOwn = this.detail(t.id, { events: 0 }).acceptance.filter((a) => {
       const l = last.get(a.ac_id);
+      // The owner set a waived criterion aside; there is nothing for the reviewer to check.
+      if (a.verdict === "Waived") return false;
       return !l || l.actor !== actor || l.verdict !== "Verified";
     });
     if (notOwn.length) {

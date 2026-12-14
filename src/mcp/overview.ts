@@ -20,7 +20,8 @@ backlog → ready → claimed → in_progress → review → done   (+ blocked, 
 
 ## Done means evidence
 - Each acceptance criterion needs a verdict: \`flow_ac {op:"verify", ac_id, verdict:"Verified", evidence}\`. Verified needs evidence
-  (test output, command, file:line). Unknown never counts as a pass.
+  (test output, command, file:line). Unknown never counts as a pass. Only the owner can waive a criterion (verdict Waived),
+  through \`flow_human_action {action:"ac_verdict"}\`; a waived criterion needs no reviewer verdict.
 - Before \`submit\`: write a **handoff** note (\`flow_comment {kind:"handoff"}\`): what changed, decisions and why, what's left, gotchas.
 - \`submit\` runs the project's Definition-of-Done commands and refuses on red.
 - \`approve\` is done by someone who did not work on the ticket. An agent approver must record its own Verified verdict on every

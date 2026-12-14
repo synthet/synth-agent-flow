@@ -357,3 +357,123 @@ describe("FlowStore human approval", () => {
     store.close();
   });
 });
+
+describe("flow_human_action records the owner's criteria and decisions", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const yes: ElicitResult = { action: "accept", content: { confirm: true } };
+  const owner = () => {
+    vi.stubEnv("USER", "");
+    vi.stubEnv("USERNAME", "owner");
+  };
+
+  it("adds a criterion with the user's approval, keeping the agent as actor", async () => {
+    owner();
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Charter", ready: true, acceptance: ["old scope"] })).data;
+    const res = await call("flow_human_action", { id: t.id, action: "ac_add", text: "charters public repos only", reason: "owner narrowed the scope" });
+    expect(res.isError).toBe(false);
+    expect(res.data).toMatchObject({ ac_id: "AC-2", text: "charters public repos only" });
+    expect(asked[0].message).toContain("asks to add an acceptance criterion as you");
+    expect(asked[0].message).toContain("New criterion: charters public repos only");
+    const ev = store.events({ ticketId: t.id }).find((e) => e.action === "ac.added" && e.payload.ac_id === "AC-2")!;
+    expect(ev.actor).toBe("claude:mcp-test");
+    expect(ev.payload).toMatchObject({ approved_by: "human:owner", via: "mcp-elicitation" });
+  });
+
+  it("waives a criterion, and a reviewer then approves without a verdict on it", async () => {
+    owner();
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Charter", ready: true, acceptance: ["names every repo", "works"] })).data;
+    await call("flow_claim", { id: t.id });
+    // flow_ac does not offer Waived at all: only the dialog path does.
+    await expect(call("flow_ac", { id: t.id, op: "verify", ac_id: "AC-1", verdict: "Waived", evidence: "x" })).rejects.toThrow();
+    expect(store.detail(t.id).acceptance[0].verdict).toBe("Unknown");
+    const res = await call("flow_human_action", { id: t.id, action: "ac_verdict", ac_id: "AC-1", verdict: "Waived", reason: "replaced by the public/private split" });
+    expect(res.data).toMatchObject({ ac_id: "AC-1", verdict: "Waived", evidence: "replaced by the public/private split" });
+    expect(asked[0].message).toContain("asks to mark AC-1 Waived as you");
+    expect(asked[0].message).toContain("AC-1: names every repo");
+    const ev = store.events({ ticketId: t.id }).find((e) => e.action === "ac.verified")!;
+    expect(ev.payload).toMatchObject({ ac_id: "AC-1", verdict: "Waived", approved_by: "human:owner", via: "mcp-elicitation" });
+    await call("flow_ac", { id: t.id, op: "verify", ac_id: "AC-2", verdict: "Verified", evidence: "vitest ok" });
+    await call("flow_comment", { id: t.id, kind: "handoff", body: "done" });
+    expect((await call("flow_transition", { id: t.id, action: "submit" })).data.status).toBe("review");
+    store.verifyAcceptance(t.id, "AC-2", "Verified", "re-ran vitest", "claude:review-x");
+    expect(store.transition(t.id, "approve", "claude:review-x").status).toBe("done");
+  });
+
+  it("records the user's decision as an owner-decision note the review brief shows", async () => {
+    owner();
+    const { call, store } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Charter", ready: true, acceptance: ["works"] })).data;
+    const res = await call("flow_human_action", { id: t.id, action: "note", text: "D1 confirmed: keep flow: and task:", reason: "owner said so in chat" });
+    expect(res.data.body).toBe("[owner decision, approved by human:owner via mcp-elicitation] D1 confirmed: keep flow: and task:");
+    expect(res.data.actor).toBe("claude:mcp-test");
+    const ev = store.events({ ticketId: t.id }).find((e) => e.action === "comment.added")!;
+    expect(ev.payload).toMatchObject({ owner_decision: true, approved_by: "human:owner", via: "mcp-elicitation" });
+    await call("flow_claim", { id: t.id });
+    await call("flow_ac", { id: t.id, op: "verify", ac_id: "AC-1", verdict: "Verified", evidence: "vitest ok" });
+    await call("flow_comment", { id: t.id, kind: "handoff", body: "done" });
+    await call("flow_transition", { id: t.id, action: "submit" });
+    const brief = (await call("flow_review_brief", { id: t.id })).data;
+    expect(brief.prompt).toContain("### Owner decisions");
+    expect(brief.prompt).toContain("D1 confirmed: keep flow: and task:");
+  });
+
+  it.each([
+    ["declines", { action: "decline" } as ElicitResult],
+    ["leaves the box unticked", { action: "accept", content: { confirm: false } } as ElicitResult],
+  ])("writes nothing when the user %s", async (_what, answer) => {
+    const { call, store } = await connectAsking(answer);
+    const t = (await call("flow_create", { title: "Charter", ready: true, acceptance: ["works"] })).data;
+    const before = store.events({ ticketId: t.id }).length;
+    for (const args of [
+      { action: "ac_add", text: "new", reason: "please" },
+      { action: "ac_verdict", ac_id: "AC-1", verdict: "Waived", reason: "please" },
+      { action: "note", text: "decided", reason: "please" },
+    ]) {
+      expect((await call("flow_human_action", { id: t.id, ...args })).data.error.code).toBe("UNAUTHORIZED");
+    }
+    expect(store.events({ ticketId: t.id }).length).toBe(before);
+    expect(store.detail(t.id).acceptance.map((a) => a.verdict)).toEqual(["Unknown"]);
+  });
+
+  it("refuses without a dialog, and checks the criterion exists before asking", async () => {
+    const { call } = await connectAsking(null);
+    const t = (await call("flow_create", { title: "Charter", ready: true, acceptance: ["works"] })).data;
+    expect((await call("flow_human_action", { id: t.id, action: "ac_add", text: "new", reason: "please" })).data.error.code).toBe("UNAUTHORIZED");
+    expect((await call("flow_human_action", { id: t.id, action: "note", text: "x", reason: "please" })).data.error.code).toBe("UNAUTHORIZED");
+    const asking = await connectAsking(yes);
+    const u = (await asking.call("flow_create", { title: "Charter", ready: true, acceptance: ["works"] })).data;
+    expect((await asking.call("flow_human_action", { id: u.id, action: "ac_verdict", ac_id: "AC-9", verdict: "Waived", reason: "please" })).data.error.code).toBe("NOT_FOUND");
+    expect((await asking.call("flow_human_action", { id: u.id, action: "ac_verdict", ac_id: "AC-1", reason: "please" })).data.error.code).toBe("INVALID_ARGUMENT");
+    expect((await asking.call("flow_human_action", { id: u.id, action: "approve", text: "x", reason: "please" })).data.error.code).toBe("INVALID_ARGUMENT");
+    expect(asking.asked).toHaveLength(0);
+  });
+});
+
+describe("FlowStore owner-only criteria changes", () => {
+  const setup = () => {
+    const store = FlowStore.open(":memory:", { config: defaultConfig() });
+    const id = store.create({ title: "Gate", status: "ready", acceptance: ["works"] }, "claude:a").id;
+    return { store, id };
+  };
+
+  it("lets a human waive, never an agent alone, and needs a reason", () => {
+    const { store, id } = setup();
+    expect(() => store.verifyAcceptance(id, "AC-1", "Waived", "not needed", "claude:a")).toThrow(expect.objectContaining({ code: "UNAUTHORIZED" }));
+    expect(() => store.verifyAcceptance(id, "AC-1", "Waived", " ", "human:owner")).toThrow(expect.objectContaining({ code: "INVALID_ARGUMENT" }));
+    expect(store.verifyAcceptance(id, "AC-1", "Waived", "not needed", "human:owner").verdict).toBe("Waived");
+  });
+
+  it("counts an approval on criteria and notes only when a human gave it", () => {
+    const { store, id } = setup();
+    const bad = { humanApproval: { by: "claude:b", via: "mcp-elicitation" } };
+    expect(() => store.addAcceptance(id, "new", "claude:a", undefined, bad)).toThrow(expect.objectContaining({ code: "UNAUTHORIZED" }));
+    expect(() => store.verifyAcceptance(id, "AC-1", "Waived", "x", "claude:a", bad)).toThrow(expect.objectContaining({ code: "UNAUTHORIZED" }));
+    expect(() => store.comment(id, "note", "decided", "claude:a", bad)).toThrow(expect.objectContaining({ code: "UNAUTHORIZED" }));
+    const ok = { humanApproval: { by: "human:owner", via: "mcp-elicitation" } };
+    expect(() => store.comment(id, "handoff", "done", "claude:a", ok)).toThrow(expect.objectContaining({ code: "INVALID_ARGUMENT" }));
+    expect(store.detail(id).acceptance).toHaveLength(1);
+    expect(store.detail(id).comments).toHaveLength(0);
+  });
+});

@@ -58,7 +58,7 @@ export function ticketDetail(t: TicketDetail): string {
   if (t.acceptance.length) {
     out.push("", bold("Acceptance criteria"));
     for (const a of t.acceptance) {
-      const mark = a.verdict === "Verified" ? "✔" : a.verdict === "Failed" ? "✘" : "·";
+      const mark = a.verdict === "Verified" ? "✔" : a.verdict === "Failed" ? "✘" : a.verdict === "Waived" ? "~" : "·";
       out.push(`  ${mark} ${a.ac_id} ${a.text}${a.evidence ? dim(` — ${a.evidence}`) : ""}`);
     }
   }

@@ -387,7 +387,7 @@ register(
     name: "ac",
     group: "tickets",
     summary: "Acceptance criteria: add | verify | list",
-    usage: "ac add <id> <text> | ac verify <id> <AC-n> --verdict Verified|Failed|Unknown --evidence '...' | ac list <id>",
+    usage: "ac add <id> <text> | ac verify <id> <AC-n> --verdict Verified|Failed|Unknown|Waived --evidence '...' (Waived: owner only, evidence = reason) | ac list <id>",
     options: { verdict: { type: "string", short: "v" }, evidence: { type: "string", short: "e" }, id: { type: "string" } },
     run(ctx) {
       const [sub, id] = ctx.positionals;
