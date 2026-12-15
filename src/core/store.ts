@@ -34,6 +34,13 @@ type Row = Record<string, SQLInputValue>;
 export const GENESIS_HASH = "0".repeat(64);
 const ACTIVE: Status[] = ["claimed", "in_progress"];
 const CLOSED: Status[] = ["done", "cancelled"];
+
+/** A snapshot row the import did not apply because it disagrees with the local row on whether the ticket is closed. */
+export interface ImportConflict {
+  id: string;
+  kept: { status: Status; version: number };
+  incoming: { status: Status; version: number };
+}
 /** Label set when a ticket escalates after maxAttempts rejections; dropped when the ticket closes. */
 export const NEEDS_HUMAN = "needs-human";
 const OPEN_STATUSES: Status[] = STATUSES.filter((s) => !CLOSED.includes(s));
@@ -1314,10 +1321,14 @@ export class FlowStore {
   }
 
   /**
-   * Merge a snapshot into the DB (fresh clone, or teammate's export). New tickets are inserted; existing
-   * tickets are overwritten only when the snapshot copy is newer (`updated_at`). Returns counts.
+   * Merge a snapshot into the DB (fresh clone, or teammate's export). New tickets are inserted. An existing
+   * ticket is replaced when the snapshot copy has a higher `version`, or the same version and a newer
+   * `updated_at`. A done or cancelled ticket is never replaced by an open copy: that would undo a close
+   * without a reopen, so it is kept and listed in `conflicts`. A closed copy replaces an open row of the same or a
+   * lower version; an open row with a higher version (maybe a reopen here) is kept and the close is listed in
+   * `conflicts`. Returns counts.
    */
-  importSnapshot(text: string, actor: string): { inserted: number; updated: number; skipped: number } {
+  importSnapshot(text: string, actor: string): { inserted: number; updated: number; skipped: number; conflicts: ImportConflict[] } {
     const records = text
       .split("\n")
       .filter((l) => l.trim())
@@ -1325,15 +1336,41 @@ export class FlowStore {
     let inserted = 0;
     let updated = 0;
     let skipped = 0;
+    const conflicts: ImportConflict[] = [];
     return this.tx(() => {
       const pendingDeps: Array<[string, string, string]> = [];
       for (const r of records) {
         const id = String(r.id);
         const updatedAt = Date.parse(String(r.updated_at));
-        const current = this.db.prepare("SELECT updated_at FROM tickets WHERE id = ?").get(id) as { updated_at: number } | undefined;
-        if (current && current.updated_at >= updatedAt) {
-          skipped++;
-          continue;
+        const current = this.db.prepare("SELECT updated_at, version, status FROM tickets WHERE id = ?").get(id) as
+          | { updated_at: number; version: number; status: Status }
+          | undefined;
+        if (current) {
+          const incoming = { version: Number(r.version ?? 1), status: String(r.status ?? "backlog") as Status };
+          if (CLOSED.includes(current.status) && !CLOSED.includes(incoming.status)) {
+            // An open copy of a closed ticket is a stale row (a reaper release, an old claim), not a reopen: reopen is its own action.
+            if (incoming.version > current.version || updatedAt > current.updated_at) {
+              conflicts.push({ id, kept: { status: current.status, version: current.version }, incoming });
+            }
+            skipped++;
+            continue;
+          }
+          if (CLOSED.includes(incoming.status) && !CLOSED.includes(current.status)) {
+            // A close beats an open row of the same version (diverged copies: the close is the decision). An open row with a
+            // higher version may be a real reopen here, so it stays, but the close is reported rather than dropped silently.
+            if (incoming.version < current.version) {
+              conflicts.push({ id, kept: { status: current.status, version: current.version }, incoming });
+              skipped++;
+              continue;
+            }
+          } else {
+            const newer =
+              incoming.version !== current.version ? incoming.version > current.version : updatedAt > current.updated_at;
+            if (!newer) {
+              skipped++;
+              continue;
+            }
+          }
         }
         const ms = (v: unknown) => (typeof v === "string" ? Date.parse(v) : null);
         const values: Record<string, SQLInputValue> = {
@@ -1391,7 +1428,7 @@ export class FlowStore {
         }
       }
       if (inserted || updated) this.emit("snapshot.imported", actor, null, { inserted, updated, skipped });
-      return { inserted, updated, skipped };
+      return { inserted, updated, skipped, conflicts };
     });
   }
 
