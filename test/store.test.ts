@@ -299,9 +299,9 @@ describe("audit log and snapshot", () => {
     expect(store.exportSnapshot()).toBe(first);
     expect(first.trim().split("\n")).toHaveLength(3);
     const { store: fresh } = makeStore({}, undefined, clock);
-    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 3, updated: 0, skipped: 0 });
+    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 3, updated: 0, skipped: 0, conflicts: [] });
     expect(fresh.exportSnapshot()).toBe(first);
-    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 0, updated: 0, skipped: 3 });
+    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 0, updated: 0, skipped: 3, conflicts: [] });
     expect(fresh.get(a.id).parent).toBe(epic.id);
   });
 
@@ -310,6 +310,85 @@ describe("audit log and snapshot", () => {
     const a = store.create({ title: "T-1", external_key: "spec.md#T-1" }, H);
     const b = store.create({ title: "T-1 again", external_key: "spec.md#T-1" }, H);
     expect(b.id).toBe(a.id);
+  });
+});
+
+describe("snapshot import precedence", () => {
+  // One snapshot row for ticket `id`, with the fields that decide precedence overridden.
+  function row(base: string, patch: Record<string, unknown>): string {
+    return JSON.stringify({ ...JSON.parse(base.trim().split("\n")[0]), ...patch });
+  }
+  function seeded() {
+    const { store: src } = makeStore();
+    const t = src.create({ title: "Ship it", status: "ready" }, H);
+    const base = src.exportSnapshot();
+    const { store } = makeStore();
+    return { store, id: t.id, base };
+  }
+
+  it("a higher version wins over a newer local updated_at (the reaper-release case)", () => {
+    const { store, id, base } = seeded();
+    // PC-B released an expired claim: ready, v7, touched later than origin's close.
+    store.importSnapshot(row(base, { status: "ready", version: 7, updated_at: "2026-12-07T14:05:00.000Z" }), "system:test");
+    const res = store.importSnapshot(row(base, { status: "done", version: 15, updated_at: "2026-12-07T12:00:00.000Z" }), "system:test");
+    expect(res).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(store.get(id).status).toBe("done");
+    expect(store.get(id).version).toBe(15);
+  });
+
+  it("never lets an open copy replace a closed ticket, and reports the conflict", () => {
+    const { store, id, base } = seeded();
+    store.importSnapshot(row(base, { status: "done", version: 5, updated_at: "2026-12-09T10:00:00.000Z" }), "system:test");
+    const res = store.importSnapshot(row(base, { status: "ready", version: 9, updated_at: "2026-12-09T11:00:00.000Z" }), "system:test");
+    expect(res.skipped).toBe(1);
+    expect(res.conflicts).toEqual([{ id, kept: { status: "done", version: 5 }, incoming: { status: "ready", version: 9 } }]);
+    expect(store.get(id).status).toBe("done");
+    // An older open copy is just stale: skipped without a conflict.
+    const stale = store.importSnapshot(row(base, { status: "claimed", version: 3, updated_at: "2026-12-08T00:00:00.000Z" }), "system:test");
+    expect(stale).toEqual({ inserted: 0, updated: 0, skipped: 1, conflicts: [] });
+    // A cancelled ticket is closed too.
+    store.importSnapshot(row(base, { status: "cancelled", version: 6, updated_at: "2026-12-09T12:00:00.000Z" }), "system:test");
+    expect(store.get(id).status).toBe("cancelled");
+    expect(store.importSnapshot(row(base, { status: "backlog", version: 7 , updated_at: "2026-12-09T13:00:00.000Z" }), "system:test").conflicts).toHaveLength(1);
+    expect(store.get(id).status).toBe("cancelled");
+  });
+
+  it("a closed copy wins a version tie over an open row, and a higher-version open row is kept but reported", () => {
+    const { store, id, base } = seeded();
+    // Same version, the open row touched later (claim/expire churn): the close wins.
+    store.importSnapshot(row(base, { status: "ready", version: 10, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
+    const tie = store.importSnapshot(row(base, { status: "done", version: 10, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test");
+    expect(tie).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(store.get(id).status).toBe("done");
+    // The same holds for cancelled.
+    const { store: c, id: cid, base: cbase } = seeded();
+    c.importSnapshot(row(cbase, { status: "in_progress", version: 4, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
+    expect(c.importSnapshot(row(cbase, { status: "cancelled", version: 4, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(c.get(cid).status).toBe("cancelled");
+    // A local open row with a higher version (maybe a reopen here) stays, but the close is reported, not dropped.
+    const { store: other, id: id2, base: base2 } = seeded();
+    other.importSnapshot(row(base2, { status: "in_progress", version: 12, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
+    const res = other.importSnapshot(row(base2, { status: "done", version: 11, updated_at: "2026-12-14T11:00:00.000Z" }), "system:test");
+    expect(res.skipped).toBe(1);
+    expect(res.conflicts).toEqual([{ id: id2, kept: { status: "in_progress", version: 12 }, incoming: { status: "done", version: 11 } }]);
+    expect(other.get(id2).status).toBe("in_progress");
+  });
+
+  it("keeps the normal cases: same version newer wins, equal keeps local, lower version loses", () => {
+    const { store, id, base } = seeded();
+    store.importSnapshot(row(base, { status: "ready", version: 4, title: "local", updated_at: "2026-12-10T10:00:00.000Z" }), "system:test");
+    // Equal version and timestamp: the local row stays (a union import relies on this).
+    expect(store.importSnapshot(row(base, { status: "ready", version: 4, title: "theirs", updated_at: "2026-12-10T10:00:00.000Z" }), "system:test").skipped).toBe(1);
+    expect(store.get(id).title).toBe("local");
+    // Lower version, newer timestamp: skipped.
+    expect(store.importSnapshot(row(base, { status: "ready", version: 3, title: "older", updated_at: "2026-12-11T10:00:00.000Z" }), "system:test").skipped).toBe(1);
+    expect(store.get(id).title).toBe("local");
+    // Same version, newer timestamp: replaced.
+    expect(store.importSnapshot(row(base, { status: "ready", version: 4, title: "newer", updated_at: "2026-12-10T11:00:00.000Z" }), "system:test").updated).toBe(1);
+    expect(store.get(id).title).toBe("newer");
+    // A closed copy with a higher version closes an open ticket.
+    expect(store.importSnapshot(row(base, { status: "done", version: 5, updated_at: "2026-12-10T09:00:00.000Z" }), "system:test").updated).toBe(1);
+    expect(store.get(id).status).toBe("done");
   });
 });
 

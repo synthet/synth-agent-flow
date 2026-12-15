@@ -27,6 +27,8 @@ Use the agent-flow MCP tools (`flow_*`) when they are connected, and call them y
 5. **Record evidence as you go.** For each criterion:
    `flow_ac {id, op: "verify", ac_id: "AC-n", verdict: "Verified", evidence: "<command + result, or file:line>"}`
    [`agent-flow ac verify <id> AC-n --evidence "…"`]. Use verdict `Failed` with the reason if one cannot be met.
+   - Evidence comes from your own committed change. A criterion is "already true" only if `git diff origin/<base> -- <paths>` shows it on the base branch, not because the working tree looks right.
+   - If the worktree already existed when you set up, or `git status --short` shows changes you didn't make, another session may hold this ticket. Stop and ask before recording any verdict. Two sessions can share one actor id, so the tracker can't tell you.
 6. **Discovered work.** `flow_create {title, body, discovered_from: <id>, type?}` [`agent-flow create "<title>" --discovered-from <id> --body "<details>"`].
    - Do not expand scope.
    - If the discovered work blocks you: `flow_dep {id, depends_on: <new-id>}` [`agent-flow dep add <id> <new-id>`], then block as in step 7.
