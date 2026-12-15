@@ -17,10 +17,10 @@ risk_class: low
    - `agent-flow list --label needs-human --json`
    - `agent-flow log --limit 30`
 2. Report the board in this order:
-   - **Needs a human:** blocked tickets with `needs-human`, each with its unblock condition.
+   - **Needs a human:** blocked tickets with `needs-human`, each with its unblock condition and the in-session call that answers it (`flow_human_action {id, action: "unblock", reason}`, an approval dialog).
    - **In review:** id, title, owner, AC n/m.
    - **In flight:** owner and lease time left. Flag expired or nearly expired leases.
    - **Blocked:** reason → unblock condition.
    - **Ready next:** the top 5 of `agent-flow ready`.
    - **Last 24h:** done count, rejects, escalations.
-3. Suggest one next action. Mention `agent-flow serve` for the live dashboard.
+3. Suggest one next action. When it is the user's to take, offer to ask them in this session with `flow_human_action` rather than a command to run elsewhere. Mention `agent-flow serve` for the live dashboard.

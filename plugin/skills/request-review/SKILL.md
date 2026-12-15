@@ -26,11 +26,11 @@ A fresh subagent with its own reviewer identity meets both. Your evidence is som
    - **Claude Code:** call the Agent tool with `subagent_type: "task:reviewer"` and the brief's `prompt` as the prompt.
      The subagent passes `--actor <reviewer>` (or MCP `actor`) on every tracker call.
    - **Other harnesses:** give the same prompt to the harness's own subagent or a separate session.
-   - **No subagent available:** run `agent-flow review <id> --swarm` for a multi-harness vote (it approves only on a real majority, when `swarm.autoApproveOnMajority` is on), or ask a human to approve on the dashboard.
+   - **No subagent available:** run `agent-flow review <id> --swarm` for a multi-harness vote (it approves only on a real majority, when `swarm.autoApproveOnMajority` is on), or, when the user says they approve it, call `flow_human_action {id, action: "approve", reason}`, which asks them in a dialog.
 4. **Act on the result.**
    - **Approved:** the ticket is `done`. If the user asked you to merge, the PR can now be merged; merging is still a separate step.
    - **Rejected:** the ticket is back `in_progress` with numbered fixes in a review comment. Fix them, then `task:complete` and this skill again.
-     After `maxAttempts` rejections the ticket escalates to `needs-human`.
+     After `maxAttempts` rejections the ticket escalates to `needs-human`. Ask the user in-session to answer it: `flow_human_action {id, action: "unblock", reason}` shows them the escalation in a dialog. Don't send them to a terminal.
    - **Rejected again on the same criterion, each time for a new edge case** (a new adversarial path, not a regression):
      the guarantee has no stated scope, so no fix can satisfy it. Before resubmitting:
      - write the threat model into the artifact's docs: what the guarantee covers, and what is out of scope;

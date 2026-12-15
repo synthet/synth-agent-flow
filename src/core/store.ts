@@ -41,6 +41,14 @@ export interface ImportConflict {
   kept: { status: Status; version: number };
   incoming: { status: Status; version: number };
 }
+
+/**
+ * The next step for a refusal only the user can lift: ask them in this session, through the MCP approval dialog.
+ * Never a second shell: a `!` command inherits the agent's actor and is refused the same way.
+ */
+function askUserStep(args: string): string {
+  return `ask the user in this session: flow_human_action ${args} shows them an approval dialog (Accept approves); don't send them to another shell`;
+}
 /** Label set when a ticket escalates after maxAttempts rejections; dropped when the ticket closes. */
 export const NEEDS_HUMAN = "needs-human";
 const OPEN_STATUSES: Status[] = STATUSES.filter((s) => !CLOSED.includes(s));
@@ -776,7 +784,14 @@ export class FlowStore {
       const approval = checkedApproval(opts.humanApproval);
       const privileged = actorKind(actor) !== "agent" || !!approval;
       const force = !!opts.force && privileged;
-      if (opts.force && !privileged) throw new FlowError("UNAUTHORIZED", "only human:/system: actors may --force");
+      if (opts.force && !privileged) {
+        throw new FlowError("UNAUTHORIZED", "only human:/system: actors may --force", {
+          nextSteps:
+            action === "approve" || action === "close"
+              ? [askUserStep(`{"id":"${id}","action":"${action}","force":true,"reason":"…"}`)]
+              : [askUserStep(`{"id":"${id}","action":"set_status","status":"<status>","reason":"…"}`)],
+        });
+      }
       if (!canTransition(action, t.status)) {
         throw new FlowError("INVALID_TRANSITION", `cannot ${action} ${id}: it is ${t.status}`, {
           details: { from: t.status, allowed_from: rule.from },
@@ -811,8 +826,8 @@ export class FlowStore {
           break;
         case "unblock":
           Object.assign(sets, { blocked_reason: null, unblock_condition: null });
-          // A human unblocking an escalated ticket has answered the escalation; an agent unblock leaves it standing.
-          if (actorKind(actor) === "human" && t.labels.includes(NEEDS_HUMAN)) {
+          // A human unblocking an escalated ticket (or an agent with their approval) has answered the escalation; a plain agent unblock leaves it standing.
+          if ((actorKind(actor) === "human" || approval) && t.labels.includes(NEEDS_HUMAN)) {
             sets.labels = JSON.stringify(t.labels.filter((l) => l !== NEEDS_HUMAN));
             payload.labels_removed = [NEEDS_HUMAN];
           }
@@ -1002,7 +1017,11 @@ export class FlowStore {
    */
   setStatusAdmin(id: string, status: Status, actor: string, reason: string, opts: { humanApproval?: HumanApproval } = {}): Ticket {
     const approval = checkedApproval(opts.humanApproval);
-    if (actorKind(actor) === "agent" && !approval) throw new FlowError("UNAUTHORIZED", "only human:/system: actors may set status directly");
+    if (actorKind(actor) === "agent" && !approval) {
+      throw new FlowError("UNAUTHORIZED", "only human:/system: actors may set status directly", {
+        nextSteps: [askUserStep(`{"id":"${id}","action":"set_status","status":"${status}","reason":"…"}`)],
+      });
+    }
     if (!STATUSES.includes(status)) throw new FlowError("INVALID_ARGUMENT", `bad status ${status}`);
     return this.tx(() => {
       const t = this.get(id);

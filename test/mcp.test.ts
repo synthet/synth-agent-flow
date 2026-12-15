@@ -11,6 +11,7 @@ import { mcpStep } from "../src/mcp/steps.js";
 import { primeContext } from "../src/core/context.js";
 import { defaultConfig } from "../src/core/config.js";
 import { FlowStore } from "../src/core/store.js";
+import type { FlowError } from "../src/core/errors.js";
 import { flowPaths } from "../src/core/paths.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { tempDir } from "./helpers.js";
@@ -246,7 +247,7 @@ describe("flow_human_action asks the user in a dialog", () => {
   afterEach(() => vi.unstubAllEnvs());
   const yes: ElicitResult = { action: "accept", content: { confirm: true } };
 
-  it("approves the agent's own ticket once the user ticks the box, keeping the agent as actor", async () => {
+  it("approves the agent's own ticket once the user accepts, keeping the agent as actor", async () => {
     vi.stubEnv("USER", "");
     vi.stubEnv("USERNAME", "owner");
     const { call, store, asked, inReview } = await connectAsking(yes);
@@ -282,7 +283,11 @@ describe("flow_human_action asks the user in a dialog", () => {
   it.each([
     ["declines", { action: "decline" } as ElicitResult],
     ["cancels", { action: "cancel" } as ElicitResult],
-    ["accepts with the box unticked", { action: "accept", content: { confirm: false } } as ElicitResult],
+    ["accepts with the box set to No", { action: "accept", content: { confirm: false } } as ElicitResult],
+    ["accepts with no form content", { action: "accept" } as ElicitResult],
+    ["accepts with an empty form", { action: "accept", content: {} } as ElicitResult],
+    ["accepts with a string No", { action: "accept", content: { confirm: "false" } } as unknown as ElicitResult],
+    ["accepts with a number", { action: "accept", content: { confirm: 0 } } as unknown as ElicitResult],
   ])("refuses and writes nothing when the user %s", async (_what, answer) => {
     const { call, store, asked, inReview } = await connectAsking(answer);
     const id = await inReview();
@@ -320,13 +325,72 @@ describe("flow_human_action asks the user in a dialog", () => {
     expect(asked).toHaveLength(0);
   });
 
+  it("refuses and writes nothing when the user does not answer, and says the dialog waits in this session", async () => {
+    const store = FlowStore.open(":memory:", { config: defaultConfig() });
+    const ws = { paths: flowPaths(tempDir()), config: store.config, store, close: () => store.close() };
+    const { server } = createFlowMcpServer({ workspace: ws, actor: "claude:mcp-test" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1" }, { capabilities: { elicitation: {} } });
+    client.setRequestHandler(ElicitRequestSchema, async () => {
+      throw new Error("Request timed out");
+    });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(((await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }> }).content[0].text);
+    const t = await call("flow_create", { title: "Escalated", ready: true });
+    await call("flow_claim", { id: t.id });
+    await call("flow_transition", { id: t.id, action: "block", reason: "stuck" });
+    const before = store.events({ ticketId: t.id }).length;
+    const res = await call("flow_human_action", { id: t.id, action: "unblock", reason: "go on" });
+    expect(res.error.code).toBe("UNAUTHORIZED");
+    expect(res.error.next_steps.join(" ")).toContain("the dialog shows only in this session");
+    expect(store.get(t.id).status).toBe("blocked");
+    expect(store.events({ ticketId: t.id }).length).toBe(before);
+  });
+
   it("refuses without asking when the client cannot show a dialog", async () => {
     const { call, store, inReview } = await connectAsking(null);
     const id = await inReview();
     const res = await call("flow_human_action", { id, action: "approve", reason: "please" });
     expect(res.data.error.code).toBe("UNAUTHORIZED");
     expect(res.data.error.next_steps.join(" ")).toContain("dashboard");
+    expect(res.data.error.next_steps.join(" ")).not.toMatch(/run .* in a terminal|AGENT_FLOW_ACTOR/);
     expect(store.get(id).status).toBe("review");
+  });
+
+  it("approves on Accept with the box left at its default, Yes", async () => {
+    const { call, store, asked, inReview } = await connectAsking(yes);
+    const id = await inReview();
+    expect((await call("flow_human_action", { id, action: "approve", reason: "please" })).data.status).toBe("done");
+    expect(asked[0].message).toContain("Accept approves; Decline refuses.");
+    expect((asked[0] as unknown as { requestedSchema: { properties: { confirm: { default: boolean } } } }).requestedSchema.properties.confirm.default).toBe(true);
+    expect(store.get(id).status).toBe("done");
+  });
+
+  it("unblocks an escalated ticket as the user, which answers the needs-human escalation", async () => {
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Escalated", ready: true, labels: ["needs-human"] })).data;
+    await call("flow_claim", { id: t.id });
+    await call("flow_transition", { id: t.id, action: "block", reason: "three rejections", unblock_condition: "a human reviews the approach" });
+    expect(store.get(t.id).labels).toContain("needs-human");
+    expect((await call("flow_human_action", { id: t.id, action: "unblock", force: true, reason: "x".repeat(5) })).data.error.code).toBe("INVALID_ARGUMENT");
+    expect(asked).toHaveLength(0);
+    const res = await call("flow_human_action", { id: t.id, action: "unblock", reason: "the owner reviewed the approach; go on" });
+    expect(res.data.status).toBe("in_progress");
+    expect(res.data.labels).not.toContain("needs-human");
+    expect(asked[0].message).toContain("answering its needs-human escalation");
+    const ev = store.events({ ticketId: t.id }).find((e) => e.action === "ticket.unblocked");
+    expect(ev?.actor).toBe("claude:mcp-test");
+    expect(ev?.payload).toMatchObject({ approved_by: expect.stringMatching(/^human:/), via: "mcp-elicitation", labels_removed: ["needs-human"] });
+  });
+
+  it("a plain agent unblock still leaves the escalation standing", async () => {
+    const { call, store } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Escalated", ready: true, labels: ["needs-human"] })).data;
+    await call("flow_claim", { id: t.id });
+    await call("flow_transition", { id: t.id, action: "block", reason: "stuck" });
+    await call("flow_transition", { id: t.id, action: "unblock" });
+    expect(store.get(t.id).labels).toContain("needs-human");
   });
 
   it("an agent still cannot name a human actor, and is pointed at flow_human_action", async () => {
@@ -339,6 +403,26 @@ describe("flow_human_action asks the user in a dialog", () => {
 
 describe("FlowStore human approval", () => {
   const ticket = (store: FlowStore) => store.create({ title: "Gate", status: "ready" }, "claude:a").id;
+
+  it("points an agent's refused --force and status set at the in-session dialog, never a terminal", () => {
+    const store = FlowStore.open(":memory:", { config: defaultConfig() });
+    const id = ticket(store);
+    const steps = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (e) {
+        const err = e as FlowError;
+        expect(err.code).toBe("UNAUTHORIZED");
+        return err.nextSteps.join(" ");
+      }
+      throw new Error("expected a refusal");
+    };
+    const forced = steps(() => store.transition(id, "close", "claude:a", { force: true, reason: "x" }));
+    expect(forced).toContain(`flow_human_action {"id":"${id}","action":"close","force":true`);
+    const set = steps(() => store.setStatusAdmin(id, "done", "claude:a", "x"));
+    expect(set).toContain(`flow_human_action {"id":"${id}","action":"set_status","status":"done"`);
+    for (const s of [forced, set]) expect(s).toMatch(/don't send them to another shell/);
+  });
 
   it("counts only an approval a human gave", () => {
     const store = FlowStore.open(":memory:", { config: defaultConfig() });
