@@ -140,6 +140,7 @@ function checkRecord(r: Record<string, unknown>): void {
     checkId(`${id}: criterion id`, String(a.ac_id));
     oneOf("verdict", a.verdict ?? "Unknown", VERDICTS);
   }
+  for (const d of (r.deps as Array<Record<string, unknown>>) ?? []) oneOf("dependency kind", d.kind, ["blocks", "parent", "discovered-from"]);
   for (const c of (r.comments as Array<Record<string, unknown>>) ?? []) oneOf("note kind", c.kind, COMMENT_KINDS);
 }
 

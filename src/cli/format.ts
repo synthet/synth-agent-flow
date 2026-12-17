@@ -49,10 +49,13 @@ export function criterionRow(a: AcceptanceCriterion): string {
   const mark = a.verdict === "Verified" ? "✔" : a.verdict === "Failed" ? "✘" : a.waived_by ? "~" : "·";
   const note = a.waived_by ? " [waived by the owner]" : a.verdict === "Waived" ? " [marked Waived, but no approval of it is on record here: it still needs a verdict]" : "";
   const [first, ...rest] = a.text.split(/\r\n|[\n\r]/);
-  return [`  ${mark} ${token(a.ac_id)}${note} ${inline(first)}`, ...(rest.length ? [bar(rest.join("\n"), "      ")] : [])].join("\n");
+  return [`  ${mark} ${token(a.ac_id)}${note}: ${inline(first)}`, ...(rest.length ? [bar(rest.join("\n"), "      ")] : [])].join("\n");
 }
 
-/** Every ticket field goes through `inline`, `bar` or `token`: see core/render.ts. */
+/**
+ * Every ticket field goes through `inline`, `bar` or `token` (see core/render.ts), and every line starts with a word or mark
+ * written here, or with a plain id: text that comes first on a line could imitate one of our own labels.
+ */
 export function ticketDetail(t: TicketDetail): string {
   const out: string[] = [
     `${bold(token(t.id))} ${inline(t.title)}`,
@@ -89,7 +92,7 @@ export function ticketDetail(t: TicketDetail): string {
   }
   if (t.sessions.length) {
     out.push("", bold("Sessions"));
-    for (const s of t.sessions.slice(-5)) out.push(`  ${inline(s.session_id)} ${inline(s.harness)} ${inline(s.transcript_path)} ${s.ended_at ? "(ended)" : ""}`);
+    for (const s of t.sessions.slice(-5)) out.push(`  session ${token(s.session_id)}${s.harness ? ` ${token(s.harness)}` : ""}${s.transcript_path ? ` ${token(s.transcript_path)}` : ""}${s.ended_at ? " (ended)" : ""}`);
   }
   return out.join("\n");
 }
