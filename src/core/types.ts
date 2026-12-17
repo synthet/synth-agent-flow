@@ -48,6 +48,10 @@ export interface AcceptanceCriterion {
   verdict: Verdict;
   evidence: string | null;
   updated_at: string;
+  /** The human who waived it, when the event log records that for this very text and reason. A Waived verdict without it settles nothing. */
+  waived_by?: string;
+  /** The human who added or approved it, when the event log records that for this very text. */
+  added_by_owner?: string;
 }
 
 export interface DepRef {

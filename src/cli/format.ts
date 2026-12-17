@@ -58,8 +58,9 @@ export function ticketDetail(t: TicketDetail): string {
   if (t.acceptance.length) {
     out.push("", bold("Acceptance criteria"));
     for (const a of t.acceptance) {
-      const mark = a.verdict === "Verified" ? "✔" : a.verdict === "Failed" ? "✘" : a.verdict === "Waived" ? "~" : "·";
-      out.push(`  ${mark} ${a.ac_id} ${a.text}${a.evidence ? dim(` — ${a.evidence}`) : ""}`);
+      const mark = a.verdict === "Verified" ? "✔" : a.verdict === "Failed" ? "✘" : a.waived_by ? "~" : "·";
+      const note = a.verdict === "Waived" && !a.waived_by ? " (marked Waived, but no approval of it is on record here: it still needs a verdict)" : "";
+      out.push(`  ${mark} ${eventValue(a.ac_id)} ${a.text.replace(/\s*[\r\n]+/g, "\n      ")}${note}${a.evidence ? dim(` — ${a.evidence}`) : ""}`);
     }
   }
   const deps = [...t.depends_on.map((d) => `  → ${d.kind} ${d.id} (${d.status}) ${d.title}`), ...t.dependents.map((d) => `  ← ${d.kind} ${d.id} (${d.status}) ${d.title}`)];
@@ -69,8 +70,9 @@ export function ticketDetail(t: TicketDetail): string {
     out.push("", bold("Notes"));
     for (const cm of t.comments.slice(-10)) {
       // owner_decision comes from the event log, not the text, so a note can't promote itself.
-      const kind = cm.owner_decision ? `${cm.kind} · owner decision` : cm.kind;
-      out.push(`  [${kind}] ${dim(`${cm.actor} ${cm.created_at}`)}\n    ${cm.body.replace(/\n/g, "\n    ")}`);
+      // An imported note's kind and actor are free text too, so they are escaped.
+      const kind = cm.owner_decision ? `${eventValue(cm.kind)} · owner decision` : eventValue(cm.kind);
+      out.push(`  [${kind}] ${dim(`${eventValue(cm.actor)} ${cm.created_at}`)}\n    ${cm.body.replace(/\n/g, "\n    ")}`);
     }
   }
   if (t.sessions.length) {
@@ -80,10 +82,16 @@ export function ticketDetail(t: TicketDetail): string {
   return out.join("\n");
 }
 
+/** A payload value as one token: free text is quoted and escaped, so it can't pass for another `key=value` pair or row. */
+function eventValue(v: unknown): string {
+  if (typeof v === "string" && /^[\w.:@/+-]+$/.test(v)) return v;
+  return JSON.stringify(v).replace(/[\p{Cf}\u2028\u2029]/gu, (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`);
+}
+
 export function eventRow(e: FlowEvent): string {
   const p = Object.entries(e.payload)
     .filter(([k]) => !["changed"].includes(k))
-    .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+    .map(([k, v]) => `${k}=${eventValue(v)}`)
     .join(" ");
-  return `${dim(`#${e.seq} ${e.ts}`)} ${e.actor} ${bold(e.action)}${e.ticket_id ? ` ${e.ticket_id}` : ""}${p ? dim(` ${p}`) : ""}`;
+  return `${dim(`#${e.seq} ${e.ts}`)} ${eventValue(e.actor)} ${bold(e.action)}${e.ticket_id ? ` ${e.ticket_id}` : ""}${p ? dim(` ${p}`) : ""}`;
 }

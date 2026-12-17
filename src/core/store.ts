@@ -264,10 +264,11 @@ export class FlowStore {
       .all(...ids) as Array<{ ticket_id: string; depends_on: string; kind: string; status: string }>;
     const acs = this.db
       .prepare(
-        `SELECT ticket_id, COUNT(*) AS total, SUM(verdict IN ('Verified','Waived')) AS verified FROM acceptance_criteria
+        `SELECT ticket_id, COUNT(*) AS total, SUM(verdict = 'Verified') AS verified, SUM(verdict = 'Waived') AS waived FROM acceptance_criteria
          WHERE ticket_id IN (${marks}) GROUP BY ticket_id`,
       )
-      .all(...ids) as Array<{ ticket_id: string; total: number; verified: number }>;
+      .all(...ids) as Array<{ ticket_id: string; total: number; verified: number; waived: number }>;
+    for (const a of acs) if (a.waived) a.verified += this.acceptance(a.ticket_id).filter((x) => x.waived_by).length;
     const acMap = new Map(acs.map((a) => [a.ticket_id, a]));
     return rows.map((r) => {
       const id = String(r.id);
@@ -314,19 +315,47 @@ export class FlowStore {
     return this.hydrate([this.row(id)])[0];
   }
 
-  detail(id: string, opts: { events?: number } = {}): TicketDetail {
-    const ticket = this.get(id);
-    const acceptance = (
+  /**
+   * A ticket's criteria, with the owner's say on each one read from the event log. The row alone proves nothing: an import
+   * writes rows from a file anyone can edit. So a waiver or an addition counts as the owner's only while the latest event on
+   * that criterion records it for the text (and, for a waiver, the reason) the row still has.
+   */
+  private acceptance(id: string): AcceptanceCriterion[] {
+    const latest = new Map<string, { verdict?: string; text?: string; reason?: string; by: string | null }>();
+    const added = new Map<string, { text?: string; by: string | null }>();
+    const events = this.db
+      .prepare("SELECT actor, action, payload FROM events WHERE ticket_id = ? AND action IN ('ac.added','ac.verified') ORDER BY seq")
+      .all(id) as Array<{ actor: string; action: string; payload: string }>;
+    for (const e of events) {
+      const p = json<{ ac_id?: string; verdict?: string; text?: string; reason?: string; approved_by?: string }>(e.payload, {});
+      if (!p.ac_id) continue;
+      const by = [p.approved_by, e.actor].find((a) => a && actorKind(a) === "human") ?? null;
+      if (e.action === "ac.added") added.set(p.ac_id, { text: p.text, by });
+      latest.set(p.ac_id, { verdict: e.action === "ac.verified" ? p.verdict : undefined, text: p.text, reason: p.reason, by });
+    }
+    return (
       this.db
         .prepare("SELECT ac_id, text, verdict, evidence, updated_at FROM acceptance_criteria WHERE ticket_id = ? ORDER BY rowid")
         .all(id) as Row[]
-    ).map((r) => ({
-      ac_id: String(r.ac_id),
-      text: String(r.text),
-      verdict: r.verdict as Verdict,
-      evidence: (r.evidence as string | null) ?? null,
-      updated_at: iso(r.updated_at) ?? "",
-    }));
+    ).map((r) => {
+      const ac: AcceptanceCriterion = {
+        ac_id: String(r.ac_id),
+        text: String(r.text),
+        verdict: r.verdict as Verdict,
+        evidence: (r.evidence as string | null) ?? null,
+        updated_at: iso(r.updated_at) ?? "",
+      };
+      const w = latest.get(ac.ac_id);
+      if (ac.verdict === "Waived" && w?.verdict === "Waived" && w.by && w.text === ac.text && w.reason === ac.evidence) ac.waived_by = w.by;
+      const a = added.get(ac.ac_id);
+      if (a?.by && a.text === ac.text) ac.added_by_owner = a.by;
+      return ac;
+    });
+  }
+
+  detail(id: string, opts: { events?: number } = {}): TicketDetail {
+    const ticket = this.get(id);
+    const acceptance = this.acceptance(id);
     const ref = (sql: string): DepRef[] =>
       (this.db.prepare(sql).all(id) as Row[]).map((r) => ({
         id: String(r.id),
@@ -590,8 +619,9 @@ export class FlowStore {
     const approval = checkedApproval(opts.humanApproval);
     return this.tx(() => {
       this.row(id);
-      const count = (this.db.prepare("SELECT COUNT(*) AS n FROM acceptance_criteria WHERE ticket_id = ?").get(id) as { n: number }).n;
-      const ac = acId ?? `AC-${count + 1}`;
+      // One past the highest number, not the count: after a gap the count names a criterion that exists, and REPLACE would drop it.
+      const ids = this.db.prepare("SELECT ac_id FROM acceptance_criteria WHERE ticket_id = ?").all(id) as Array<{ ac_id: string }>;
+      const ac = acId ?? `AC-${Math.max(0, ...ids.map((r) => Number(/^AC-(\d+)/.exec(r.ac_id)?.[1] ?? 0))) + 1}`;
       this.db
         .prepare("INSERT OR REPLACE INTO acceptance_criteria (ticket_id, ac_id, text, updated_at) VALUES (?,?,?,?)")
         .run(id, ac, text, this.now());
@@ -642,8 +672,11 @@ export class FlowStore {
         .run(verdict, evidence, this.now(), id, acId);
       if (res.changes !== 1) throw new FlowError("NOT_FOUND", `${acId} not found on ${id}`);
       this.touch(id);
-      this.emit("ac.verified", actor, id, { ac_id: acId, verdict, ...approvedBy(approval) });
-      return this.detail(id).acceptance.find((a) => a.ac_id === acId)!;
+      const after = this.acceptance(id).find((a) => a.ac_id === acId)!;
+      // A waiver covers this text for this reason only, so the event says which.
+      const waiver = verdict === "Waived" ? { text: after.text, reason: evidence } : {};
+      this.emit("ac.verified", actor, id, { ac_id: acId, verdict, ...waiver, ...approvedBy(approval) });
+      return this.acceptance(id).find((a) => a.ac_id === acId)!;
     });
   }
 
@@ -946,7 +979,7 @@ export class FlowStore {
           }
           // A human approves on the owner's evidence, also when an agent asked them to.
           if (this.config.independentReview && actorKind(actor) !== "human" && !approval && !force) this.checkIndependentReview(t, actor);
-          const unverified = this.detail(id).acceptance.filter((a) => a.verdict !== "Verified" && a.verdict !== "Waived");
+          const unverified = this.detail(id).acceptance.filter((a) => a.verdict !== "Verified" && !a.waived_by);
           if (unverified.length && !force) {
             throw new FlowError("GATE_FAILED", `acceptance criteria not verified: ${unverified.map((a) => a.ac_id).join(", ")}`, {
               details: { unverified: unverified.map((a) => a.ac_id) },
@@ -1026,7 +1059,7 @@ export class FlowStore {
     const notOwn = this.detail(t.id, { events: 0 }).acceptance.filter((a) => {
       const l = last.get(a.ac_id);
       // The owner set a waived criterion aside; there is nothing for the reviewer to check.
-      if (a.verdict === "Waived") return false;
+      if (a.waived_by) return false;
       return !l || l.actor !== actor || l.verdict !== "Verified";
     });
     if (notOwn.length) {
@@ -1394,7 +1427,7 @@ export class FlowStore {
         blocked_reason: scrubNullable(rest.blocked_reason),
         unblock_condition: scrubNullable(rest.unblock_condition),
         deps,
-        acceptance: d.acceptance.map(({ updated_at: _u, ...a }) => ({ ...a, text: scrubMachinePaths(a.text), evidence: scrubNullable(a.evidence) })),
+        acceptance: d.acceptance.map(({ updated_at: _u, waived_by: _w, added_by_owner: _o, ...a }) => ({ ...a, text: scrubMachinePaths(a.text), evidence: scrubNullable(a.evidence) })),
         comments: d.comments.map(({ id: _i, ...c }) => ({ ...c, body: scrubMachinePaths(c.body) })),
       });
     });

@@ -618,7 +618,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
           nextSteps: [`flow_human_action {"id":"${t.id}","action":"set_status","status":"done","reason":"…"} sets it directly`],
         });
       }
-      const unverified = store.detail(t.id, { events: 0 }).acceptance.filter((x) => x.verdict !== "Verified" && x.verdict !== "Waived").map((x) => x.ac_id);
+      const unverified = store.detail(t.id, { events: 0 }).acceptance.filter((x) => x.verdict !== "Verified" && !x.waived_by).map((x) => x.ac_id);
       if (a.action === "approve" && !a.force && unverified.length) {
         throw new FlowError("GATE_FAILED", `acceptance criteria not verified: ${unverified.join(", ")}`, {
           details: { unverified },
