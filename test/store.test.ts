@@ -374,6 +374,50 @@ describe("snapshot import precedence", () => {
     expect(other.get(id2).status).toBe("in_progress");
   });
 
+  it("import of a newer ticket keeps other tickets' links, sessions and its own rows", () => {
+    const { store } = makeStore();
+    const b = store.create({ title: "B", status: "ready", acceptance: ["old"] }, "human:x").id;
+    const c = store.create({ title: "C", status: "ready" }, "human:x").id;
+    const kinds = ["blocks", "parent", "discovered-from"] as const;
+    const links = kinds.map((kind) => {
+      const id = store.create({ title: `A ${kind}`, status: "ready" }, "human:x").id;
+      store.addDep(id, b, kind, "human:x");
+      return { id, kind };
+    });
+    store.addDep(b, c, "blocks", "human:x");
+    store.comment(b, "note", "old note", "human:x");
+    store.recordSession({ session_id: "s1", ticket_id: b, actor: "claude:a" });
+
+    const exported = (id: string) =>
+      store.exportSnapshot().split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((t) => t.id === id);
+    const incoming = exported(b);
+    expect(incoming.deps).toEqual([{ id: c, kind: "blocks" }]);
+    incoming.version += 1;
+    incoming.title = "B newer";
+    incoming.deps = [];
+    incoming.acceptance = [{ ac_id: "AC-1", text: "new", verdict: "Unknown", evidence: null }];
+    incoming.comments = [{ kind: "note", actor: "human:y", body: "new note", created_at: "2026-12-16T00:00:00.000Z" }];
+    expect(store.importSnapshot(JSON.stringify(incoming), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+
+    for (const { id, kind } of links) expect.soft(exported(id).deps).toEqual([{ id: b, kind }]);
+    const after = store.detail(b);
+    expect(after.title).toBe("B newer");
+    expect(after.depends_on).toEqual([]); // the newer record dropped its own link to C
+    expect(after.acceptance.map((a) => a.text)).toEqual(["new"]);
+    expect(after.comments.map((n) => n.body)).toEqual(["new note"]);
+    expect.soft(store.sessions(b).map((s) => s.session_id)).toEqual(["s1"]);
+  });
+
+  it("import still replaces a local ticket that holds the same external_key under another id", () => {
+    const { store } = makeStore();
+    const local = store.create({ title: "local copy", external_key: "specs/x#T-1" }, "human:x").id;
+    const { store: peer } = makeStore();
+    const theirs = peer.create({ title: "peer copy", external_key: "specs/x#T-1" }, "human:y").id;
+    expect(store.importSnapshot(peer.exportSnapshot(), "system:test").inserted).toBe(1);
+    expect(store.get(theirs).title).toBe("peer copy");
+    expect(() => store.get(local)).toThrow();
+  });
+
   it("keeps the normal cases: same version newer wins, equal keeps local, lower version loses", () => {
     const { store, id, base } = seeded();
     store.importSnapshot(row(base, { status: "ready", version: 4, title: "local", updated_at: "2026-12-10T10:00:00.000Z" }), "system:test");

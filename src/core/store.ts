@@ -1421,8 +1421,14 @@ export class FlowStore {
           version: Number(r.version ?? 1),
         };
         const cols = Object.keys(values);
+        // The imported ticket takes over its external_key from a local ticket with another id.
+        this.db.prepare("DELETE FROM tickets WHERE external_key = ? AND id <> ?").run(values.external_key, id);
+        // Update in place: REPLACE deletes the row first, and the cascade drops every other ticket's link to it.
         this.db
-          .prepare(`INSERT OR REPLACE INTO tickets (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`)
+          .prepare(
+            `INSERT INTO tickets (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})
+             ON CONFLICT(id) DO UPDATE SET ${cols.filter((c) => c !== "id").map((c) => `${c} = excluded.${c}`).join(", ")}`,
+          )
           .run(...cols.map((c) => values[c]));
         this.db.prepare("DELETE FROM acceptance_criteria WHERE ticket_id = ?").run(id);
         for (const a of (r.acceptance as Array<Record<string, unknown>>) ?? []) {
