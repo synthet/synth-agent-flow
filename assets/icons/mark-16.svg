@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
+  <title id="title">Agent Flow — 16 px simplification</title>
+  <desc id="description">Flat silver on the 64-unit grid: ticket 192..832 with 1 px notches and a cut-out arrow.</desc>
+  <g id="foundation">
+    <rect x="64" y="64" width="896" height="896" rx="184" fill="#101014"/>
+  </g>
+  <g id="glyph" fill-rule="evenodd" fill="#A9B7C6">
+    <path d="M 256,256 H 768 A 64 64 0 0 1 832,320 V 448 A 64 64 0 0 0 832,576 V 704 A 64 64 0 0 1 768,768 H 256 A 64 64 0 0 1 192,704 V 576 A 64 64 0 0 0 192,448 V 320 A 64 64 0 0 1 256,256 Z M 320,448 H 512 V 320 L 704,512 L 512,704 V 576 H 320 Z"/>
+  </g>
+</svg>
