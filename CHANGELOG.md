@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - MCP `flow_human_action`: approve a ticket as the user (also the agent's own), close past the review gate with `force`, or set a status, from an agent session. The server asks the user through an MCP elicitation dialog the model cannot answer, and acts only if they tick it. No elicitation support, decline, cancel or an unticked box refuse with `UNAUTHORIZED` and write nothing. `FlowStore` accepts a `humanApproval` only from a `human:` actor; the event keeps the agent as actor and records `approved_by` and `via`. Sessions no longer need the user to run `agent-flow approve` or `close --force` in a separate terminal. Plugin 0.3.2: the `agent-flow` skill says so.
 
 ### Fixed
+- `/task:plan` says that the framework importer keeps only `T-n` dependencies and exact `AC-n` entries, and drops anything else, such as `AGT-02/AC-1`, without a warning. Plugin 0.4.3.
 - Plugin 0.4.2: the reviewer agent trusts only the Owner approvals block in the review brief for what the owner approved. Raised so Claude Code picks up the guide that came with PR #57.
 - An agent can no longer put text in its own name that hides the real request in the approval dialog: the MCP tools refuse an actor that is not a plain `<harness>:<session>` id, also when it is the server's default.
 - `review --harness human` (or `system`) is refused: the reviewer id it gave out counted as the owner.
