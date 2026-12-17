@@ -480,12 +480,12 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
   // ───────────── the user's authority, asked for in a dialog ─────────────
   /**
    * Ask the user, through an MCP elicitation the client shows them and the model cannot answer, to approve one action.
-   * Fails closed: no elicitation capability, no answer, decline, cancel or an unticked box all refuse.
+   * Fails closed: no elicitation capability, no answer, decline, cancel, or an accept whose box is not Yes all refuse.
    */
   async function askUser(message: string): Promise<HumanApproval> {
     if (!server.server.getClientCapabilities()?.elicitation) {
       throw new FlowError("UNAUTHORIZED", "this MCP client cannot show the user a confirmation dialog (no elicitation support), so an agent cannot act with their authority here", {
-        nextSteps: ["the user approves on the dashboard (agent-flow serve)", "or the user runs the command in a terminal where AGENT_FLOW_ACTOR is not set"],
+        nextSteps: ["the user approves on the dashboard (agent-flow serve); don't send them to a terminal"],
       });
     }
     let res: { action: string; content?: Record<string, unknown> };
@@ -497,7 +497,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
             message,
             requestedSchema: {
               type: "object",
-              properties: { confirm: { type: "boolean", title: "I approve this", description: "Tick to let the agent do this as you", default: false } },
+              properties: { confirm: { type: "boolean", title: "I approve this", description: "Accept to let the agent do this as you; Decline refuses", default: true } },
               required: ["confirm"],
             },
           },
@@ -506,12 +506,31 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         { timeout: 15 * 60_000 },
       );
     } catch (err) {
-      throw new FlowError("UNAUTHORIZED", `the user was not asked or did not answer: ${err instanceof Error ? err.message : String(err)}`);
+      throw new FlowError("UNAUTHORIZED", `the user was not asked or did not answer: ${err instanceof Error ? err.message : String(err)}`, {
+        nextSteps: ["the dialog shows only in this session: tell the user it is waiting here, then call flow_human_action again"],
+      });
     }
+    // The box defaults to Yes, so Accept as shown approves. An accept without confirm === true (empty, malformed) is not an approval;
+    // a client that fills in the schema default sends Yes, which approves like a user accepting the default.
     if (res.action !== "accept" || res.content?.confirm !== true) {
-      throw new FlowError("UNAUTHORIZED", `the user did not approve (${res.action === "accept" ? "the box was left unticked" : res.action})`);
+      throw new FlowError("UNAUTHORIZED", `the user did not approve (${res.action === "accept" ? "the box was not Yes" : res.action})`);
     }
     return { by: localHuman(), via: "mcp-elicitation" };
+  }
+
+  /**
+   * Characters a dialog does not show or that reorder the text around them (zero-width, bidi, tags, control codes).
+   * A variation selector right after an emoji is ordinary text.
+   */
+  const INVISIBLE = /(?<!\p{Extended_Pictographic})[\uFE0E\uFE0F]|(?![\uFE0E\uFE0F\t\n\r])[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}]/gu;
+  const codePoint = (ch: string) => `U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
+  const showInvisible = (s: string) => s.replace(INVISIBLE, (ch) => `<${codePoint(ch)}>`);
+  /** Text the user is asked to approve must be all visible: an invisible character is hidden text. */
+  function refuseInvisible(what: string, s: string): void {
+    const found = [...new Set(s.match(INVISIBLE) ?? [])].map(codePoint);
+    if (found.length) {
+      throw new FlowError("INVALID_ARGUMENT", `${what} contains characters the dialog cannot show the user (${found.slice(0, 5).join(", ")}); remove them first`);
+    }
   }
 
   server.registerTool(
@@ -520,13 +539,14 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       title: "Act with the user's approval",
       description:
         "For what only the user may do: approve a ticket as them (also your own), close with force past the review gate, set a status directly, " +
+        "unblock a ticket as them, which also answers a needs-human escalation, " +
         "add an acceptance criterion (ac_add, text), record a verdict on one including Waived to set it aside (ac_verdict, ac_id, verdict; the reason is the evidence), " +
         "or record their decision as a note (note, text). " +
-        "The server shows the user a confirmation dialog and acts only if they tick it; you cannot answer it. The event keeps you as the actor and " +
+        "The server shows the user a confirmation dialog and acts only if they accept it; you cannot answer it. The event keeps you as the actor and " +
         "records who approved. Use this instead of asking the user to run agent-flow in a terminal.",
       inputSchema: {
         id,
-        action: z.enum(["approve", "close", "set_status", "ac_add", "ac_verdict", "note"]),
+        action: z.enum(["approve", "close", "set_status", "unblock", "ac_add", "ac_verdict", "note"]),
         reason: z.string().min(3).max(2000).describe("Why, in one or two sentences; shown to the user in the dialog"),
         force: z.boolean().optional().describe("approve/close: skip the gates (unverified criteria, the review gate)"),
         status: z.enum(STATUSES).optional().describe("set_status: the status to set"),
@@ -541,17 +561,29 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       const requester = who(a.actor);
       const store = workspace().store;
       if (a.action === "set_status" ? !a.status : a.status) throw new FlowError("INVALID_ARGUMENT", "status goes with action set_status, and only with it");
-      if (a.action === "set_status" && a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
+      if ((a.action === "set_status" || a.action === "unblock") && a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
+      if (actorKind(requester) === "agent") {
+        // What is recorded must be what the user saw, so nothing the dialog would cut short or could not show is accepted.
+        if (a.reason.length > 600) throw new FlowError("INVALID_ARGUMENT", "keep the reason to 600 characters: the user sees it whole and it is recorded as they saw it");
+        refuseInvisible("the reason", a.reason);
+        if (a.text) refuseInvisible("the text", a.text);
+      }
       // The title, reason and text are agent-written: keep them on one capped line each, so they can't bury the action line.
       const flat = (s: string, max: number) => { const one = s.replace(/\s+/g, " ").trim(); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
       const ask = (what: string, t: { id: string; title: string; status: string }, extra: string[] = []) =>
         actorKind(requester) === "agent"
-          ? askUser([`${requester} asks to ${what} as you.`, `Ticket: ${t.id} "${flat(t.title, 120)}", now ${t.status}.`, ...extra, `Agent's reason: ${flat(a.reason, 300)}`].join("\n"))
+          ? askUser(
+              [
+                `${requester} asks to ${what} as you. Accept approves; Decline refuses.`,
+                `Ticket: ${t.id} "${flat(showInvisible(t.title), 120)}", now ${t.status}.`,
+                ...extra,
+                // A verdict's reason is its evidence, and is already shown as that.
+                ...(a.action === "ac_verdict" ? [] : [`Agent's reason: ${flat(a.reason, 600)}`]),
+              ].join("\n"),
+            )
           : Promise.resolve(undefined);
       if (a.action === "ac_add" || a.action === "ac_verdict" || a.action === "note") {
         if (a.force) throw new FlowError("INVALID_ARGUMENT", "force is for approve and close");
-        // What is stored must be what the user saw: the verdict's reason becomes its evidence, so it is shown whole too.
-        if (a.action === "ac_verdict" && a.reason.length > 600) throw new FlowError("INVALID_ARGUMENT", "keep the reason to 600 characters: the user sees it whole and it becomes the evidence");
         if (a.action !== "ac_verdict" && (a.ac_id || a.verdict)) throw new FlowError("INVALID_ARGUMENT", "ac_id and verdict go with action ac_verdict");
         const t = store.get(a.id);
         if (a.action === "ac_add") {
@@ -571,8 +603,9 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         if (!ac) throw new FlowError("NOT_FOUND", `${a.ac_id} not found on ${t.id}`);
         // The user must see the whole criterion they are deciding on; don't let a long one be cut short in the dialog.
         if (ac.text.replace(/\s+/g, " ").trim().length > 1000) {
-          throw new FlowError("INVALID_ARGUMENT", `${ac.ac_id} is longer than the dialog can show (1000 characters); shorten it first, or the user records the verdict in a terminal`);
+          throw new FlowError("INVALID_ARGUMENT", `${ac.ac_id} is longer than the dialog can show (1000 characters); rewrite it shorter first (flow_ac op add with the same ac_id), then ask again`);
         }
+        if (actorKind(requester) === "agent") refuseInvisible(ac.ac_id, ac.text);
         const humanApproval = await ask(`mark ${ac.ac_id} ${a.verdict}`, t, [`${ac.ac_id}: ${flat(ac.text, 1000)}`, `Reason, recorded as the evidence: ${flat(a.reason, 1000)}`]);
         // The verdict lands only on the text the user saw: the criterion may be rewritten while the dialog is open.
         return store.verifyAcceptance(t.id, ac.ac_id, a.verdict, a.reason, requester, { humanApproval, expectText: ac.text });
@@ -595,6 +628,8 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       const what =
         a.action === "set_status"
           ? `set ${t.id} to ${a.status}`
+          : a.action === "unblock"
+          ? `unblock ${t.id}${t.labels.includes("needs-human") ? ", answering its needs-human escalation" : ""}`
           : `${a.action} ${t.id}${a.force ? ` with force, skipping the gates${unverified.length ? ` (unverified: ${unverified.join(", ")})` : ""}` : ""}`;
       const humanApproval = await ask(what, t);
       if (a.action === "set_status") return store.setStatusAdmin(t.id, a.status!, requester, a.reason, { humanApproval });

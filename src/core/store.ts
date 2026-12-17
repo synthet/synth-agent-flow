@@ -34,6 +34,32 @@ type Row = Record<string, SQLInputValue>;
 export const GENESIS_HASH = "0".repeat(64);
 const ACTIVE: Status[] = ["claimed", "in_progress"];
 const CLOSED: Status[] = ["done", "cancelled"];
+
+/** A snapshot row the import did not apply because it disagrees with the local row on whether the ticket is closed. */
+export interface ImportConflict {
+  id: string;
+  kept: { status: Status; version: number };
+  incoming: { status: Status; version: number };
+}
+/** A local ticket that lost its `external_key` to another ticket in an imported snapshot. */
+export interface ImportTakeover {
+  id: string;
+  external_key: string;
+  /** The ticket that holds the key now. */
+  by: string;
+  /** True: the local ticket is not in the snapshot and was replaced. False: it was kept, without the key. */
+  removed: boolean;
+  /** Links from and to a removed ticket, which went with it. */
+  links: Array<{ from: string; to: string; kind: DepKind }>;
+}
+
+/**
+ * The next step for a refusal only the user can lift: ask them in this session, through the MCP approval dialog.
+ * Never a second shell: a `!` command inherits the agent's actor and is refused the same way.
+ */
+function askUserStep(args: string): string {
+  return `ask the user in this session: flow_human_action ${args} shows them an approval dialog (Accept approves); don't send them to another shell`;
+}
 /** Label set when a ticket escalates after maxAttempts rejections; dropped when the ticket closes. */
 export const NEEDS_HUMAN = "needs-human";
 const OPEN_STATUSES: Status[] = STATUSES.filter((s) => !CLOSED.includes(s));
@@ -596,7 +622,7 @@ export class FlowStore {
     if (verdict === "Waived") {
       if (actorKind(actor) !== "human" && !approval) {
         throw new FlowError("UNAUTHORIZED", "only the owner can waive a criterion", {
-          nextSteps: ["ask the user: flow_human_action {action: \"ac_verdict\", verdict: \"Waived\"} shows them a dialog", "or the user runs agent-flow ac verify … --verdict Waived in their own terminal"],
+          nextSteps: ["ask the user: flow_human_action {action: \"ac_verdict\", verdict: \"Waived\"} shows them a dialog"],
         });
       }
       if (!evidence?.trim()) throw new FlowError("INVALID_ARGUMENT", "Waived needs a reason (--evidence)");
@@ -846,7 +872,14 @@ export class FlowStore {
       const approval = checkedApproval(opts.humanApproval);
       const privileged = actorKind(actor) !== "agent" || !!approval;
       const force = !!opts.force && privileged;
-      if (opts.force && !privileged) throw new FlowError("UNAUTHORIZED", "only human:/system: actors may --force");
+      if (opts.force && !privileged) {
+        throw new FlowError("UNAUTHORIZED", "only human:/system: actors may --force", {
+          nextSteps:
+            action === "approve" || action === "close"
+              ? [askUserStep(`{"id":"${id}","action":"${action}","force":true,"reason":"…"}`)]
+              : [askUserStep(`{"id":"${id}","action":"set_status","status":"<status>","reason":"…"}`)],
+        });
+      }
       if (!canTransition(action, t.status)) {
         throw new FlowError("INVALID_TRANSITION", `cannot ${action} ${id}: it is ${t.status}`, {
           details: { from: t.status, allowed_from: rule.from },
@@ -881,8 +914,8 @@ export class FlowStore {
           break;
         case "unblock":
           Object.assign(sets, { blocked_reason: null, unblock_condition: null });
-          // A human unblocking an escalated ticket has answered the escalation; an agent unblock leaves it standing.
-          if (actorKind(actor) === "human" && t.labels.includes(NEEDS_HUMAN)) {
+          // A human unblocking an escalated ticket (or an agent with their approval) has answered the escalation; a plain agent unblock leaves it standing.
+          if ((actorKind(actor) === "human" || approval) && t.labels.includes(NEEDS_HUMAN)) {
             sets.labels = JSON.stringify(t.labels.filter((l) => l !== NEEDS_HUMAN));
             payload.labels_removed = [NEEDS_HUMAN];
           }
@@ -1074,7 +1107,11 @@ export class FlowStore {
    */
   setStatusAdmin(id: string, status: Status, actor: string, reason: string, opts: { humanApproval?: HumanApproval } = {}): Ticket {
     const approval = checkedApproval(opts.humanApproval);
-    if (actorKind(actor) === "agent" && !approval) throw new FlowError("UNAUTHORIZED", "only human:/system: actors may set status directly");
+    if (actorKind(actor) === "agent" && !approval) {
+      throw new FlowError("UNAUTHORIZED", "only human:/system: actors may set status directly", {
+        nextSteps: [askUserStep(`{"id":"${id}","action":"set_status","status":"${status}","reason":"…"}`)],
+      });
+    }
     if (!STATUSES.includes(status)) throw new FlowError("INVALID_ARGUMENT", `bad status ${status}`);
     return this.tx(() => {
       const t = this.get(id);
@@ -1393,10 +1430,19 @@ export class FlowStore {
   }
 
   /**
-   * Merge a snapshot into the DB (fresh clone, or teammate's export). New tickets are inserted; existing
-   * tickets are overwritten only when the snapshot copy is newer (`updated_at`). Returns counts.
+   * Merge a snapshot into the DB (fresh clone, or teammate's export). New tickets are inserted. An existing
+   * ticket is replaced when the snapshot copy has a higher `version`, or the same version and a newer
+   * `updated_at`. A done or cancelled ticket is never replaced by an open copy: that would undo a close
+   * without a reopen, so it is kept and listed in `conflicts`. A closed copy replaces an open row of the same or a
+   * lower version; an open row with a higher version (maybe a reopen here) is kept and the close is listed in
+   * `conflicts`. An `external_key` belongs to one ticket: when an imported ticket takes it from a local one, a local
+   * ticket that is also in the snapshot only gives up the key, and one that is not is removed with its links. Both are
+   * listed in `takeovers`, unless the ticket's own record then sets its new key (two tickets that swap keys). Returns counts.
    */
-  importSnapshot(text: string, actor: string): { inserted: number; updated: number; skipped: number } {
+  importSnapshot(
+    text: string,
+    actor: string,
+  ): { inserted: number; updated: number; skipped: number; conflicts: ImportConflict[]; takeovers: ImportTakeover[] } {
     const records = text
       .split("\n")
       .filter((l) => l.trim())
@@ -1404,15 +1450,43 @@ export class FlowStore {
     let inserted = 0;
     let updated = 0;
     let skipped = 0;
+    const conflicts: ImportConflict[] = [];
+    const inSnapshot = new Set(records.map((r) => String(r.id)));
+    const takeovers = new Map<string, ImportTakeover>();
     return this.tx(() => {
       const pendingDeps: Array<[string, string, string]> = [];
       for (const r of records) {
         const id = String(r.id);
         const updatedAt = Date.parse(String(r.updated_at));
-        const current = this.db.prepare("SELECT updated_at FROM tickets WHERE id = ?").get(id) as { updated_at: number } | undefined;
-        if (current && current.updated_at >= updatedAt) {
-          skipped++;
-          continue;
+        const current = this.db.prepare("SELECT updated_at, version, status FROM tickets WHERE id = ?").get(id) as
+          | { updated_at: number; version: number; status: Status }
+          | undefined;
+        if (current) {
+          const incoming = { version: Number(r.version ?? 1), status: String(r.status ?? "backlog") as Status };
+          if (CLOSED.includes(current.status) && !CLOSED.includes(incoming.status)) {
+            // An open copy of a closed ticket is a stale row (a reaper release, an old claim), not a reopen: reopen is its own action.
+            if (incoming.version > current.version || updatedAt > current.updated_at) {
+              conflicts.push({ id, kept: { status: current.status, version: current.version }, incoming });
+            }
+            skipped++;
+            continue;
+          }
+          if (CLOSED.includes(incoming.status) && !CLOSED.includes(current.status)) {
+            // A close beats an open row of the same version (diverged copies: the close is the decision). An open row with a
+            // higher version may be a real reopen here, so it stays, but the close is reported rather than dropped silently.
+            if (incoming.version < current.version) {
+              conflicts.push({ id, kept: { status: current.status, version: current.version }, incoming });
+              skipped++;
+              continue;
+            }
+          } else {
+            const newer =
+              incoming.version !== current.version ? incoming.version > current.version : updatedAt > current.updated_at;
+            if (!newer) {
+              skipped++;
+              continue;
+            }
+          }
         }
         const ms = (v: unknown) => (typeof v === "string" ? Date.parse(v) : null);
         const values: Record<string, SQLInputValue> = {
@@ -1444,8 +1518,30 @@ export class FlowStore {
           version: Number(r.version ?? 1),
         };
         const cols = Object.keys(values);
+        // The imported ticket takes over its external_key from a local ticket with another id.
+        const holder = this.db.prepare("SELECT id, external_key FROM tickets WHERE external_key = ? AND id <> ?").get(values.external_key, id) as
+          | { id: string; external_key: string }
+          | undefined;
+        if (holder) {
+          // A ticket the snapshot also has is a different ticket, not a local copy of this one: deleting it would drop links to it.
+          const removed = !inSnapshot.has(holder.id);
+          const links = removed
+            ? (this.db
+                .prepare('SELECT ticket_id AS "from", depends_on AS "to", kind FROM deps WHERE ticket_id = ? OR depends_on = ? ORDER BY ticket_id, depends_on, kind')
+                .all(holder.id, holder.id) as unknown as ImportTakeover["links"]).map((l) => ({ ...l }))
+            : [];
+          if (removed) this.db.prepare("DELETE FROM tickets WHERE id = ?").run(holder.id);
+          else this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
+          takeovers.set(holder.id, { ...holder, by: id, removed, links });
+        }
+        // This record sets the ticket's own key, so a key it gave up earlier in this import is not a loss.
+        takeovers.delete(id);
+        // Update in place: REPLACE deletes the row first, and the cascade drops every other ticket's link to it.
         this.db
-          .prepare(`INSERT OR REPLACE INTO tickets (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`)
+          .prepare(
+            `INSERT INTO tickets (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})
+             ON CONFLICT(id) DO UPDATE SET ${cols.filter((c) => c !== "id").map((c) => `${c} = excluded.${c}`).join(", ")}`,
+          )
           .run(...cols.map((c) => values[c]));
         this.db.prepare("DELETE FROM acceptance_criteria WHERE ticket_id = ?").run(id);
         for (const a of (r.acceptance as Array<Record<string, unknown>>) ?? []) {
@@ -1469,8 +1565,11 @@ export class FlowStore {
           this.db.prepare("INSERT OR IGNORE INTO deps (ticket_id, depends_on, kind, created_at) VALUES (?,?,?,?)").run(id, on, kind, this.now());
         }
       }
-      if (inserted || updated) this.emit("snapshot.imported", actor, null, { inserted, updated, skipped });
-      return { inserted, updated, skipped };
+      const taken = [...takeovers.values()];
+      if (inserted || updated) {
+        this.emit("snapshot.imported", actor, null, { inserted, updated, skipped, ...(taken.length ? { takeovers: taken } : {}) });
+      }
+      return { inserted, updated, skipped, conflicts, takeovers: taken };
     });
   }
 

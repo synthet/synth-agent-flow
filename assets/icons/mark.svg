@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
+  <title id="title">Agent Flow — app icon</title>
+  <desc id="description">Agent Flow — a ticket with notched sides and a forward arrow cut out of it: tickets moving through an agent's ready queue. Synth app icon family.</desc>
+  <defs>
+    <linearGradient id="silver" x1="0" y1="0" x2="0.65" y2="1">
+      <stop stop-color="#F8FAFC"/>
+      <stop offset="0.45" stop-color="#C3CFDC"/>
+      <stop offset="1" stop-color="#A9B7C6"/>
+    </linearGradient>
+  </defs>
+  <g id="foundation">
+    <rect x="64" y="64" width="896" height="896" rx="184" fill="#101014"/>
+  </g>
+  <g id="glyph" fill-rule="evenodd" fill="url(#silver)">
+    <path d="M 288,304 H 736 A 64 64 0 0 1 800,368 V 440 A 72 72 0 0 0 800,584 V 656 A 64 64 0 0 1 736,720 H 288 A 64 64 0 0 1 224,656 V 584 A 72 72 0 0 0 224,440 V 368 A 64 64 0 0 1 288,304 Z M 352,468 H 560 V 384 L 680,512 L 560,640 V 556 H 352 Z"/>
+  </g>
+</svg>

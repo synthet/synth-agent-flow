@@ -632,13 +632,24 @@ register(
   {
     name: "import",
     group: "data",
-    summary: "Merge a tickets.jsonl snapshot (newer updated_at wins)",
+    summary: "Merge a tickets.jsonl snapshot (higher version wins, then newer updated_at; never reopens a closed ticket)",
     usage: "import [<file>]",
     run(ctx) {
       const ws = ctx.ws();
       const file = ctx.positionals[0] ? path.resolve(ctx.cwd, ctx.positionals[0]) : ws.paths.snapshot;
       const res = ws.store.importSnapshot(readFileSync(file, "utf8"), ctx.actor);
-      ctx.print(res, () => `inserted ${res.inserted}, updated ${res.updated}, skipped ${res.skipped}`);
+      ctx.print(res, () =>
+        [
+          `inserted ${res.inserted}, updated ${res.updated}, skipped ${res.skipped}`,
+          ...res.conflicts.map((c) => `  kept ${c.id} ${c.kept.status} v${c.kept.version}: the snapshot has it ${c.incoming.status} v${c.incoming.version}; check which is right`),
+          ...res.takeovers.flatMap((t) => [
+            t.removed
+              ? `  removed ${t.id}: ${t.by} took over its external_key ${t.external_key}`
+              : `  kept ${t.id} without its external_key ${t.external_key}: ${t.by} holds it now`,
+            ...t.links.map((l) => `    lost link: ${l.from} → ${l.to} (${l.kind})`),
+          ]),
+        ].join("\n"),
+      );
     },
   },
   {
@@ -661,7 +672,7 @@ register(
           res.errors.length ? `${file}: ${res.errors.length} problem(s)` : `${file}: OK, ${res.tickets} ticket(s)`,
           ...res.errors.map(row),
           ...(res.warnings.length ? ["warnings:", ...res.warnings.map(row)] : []),
-          ...(res.errors.some((i) => i.kind === "duplicate_id") ? ["fix: agent-flow import && agent-flow export  (newer updated_at wins)"] : []),
+          ...(res.errors.some((i) => i.kind === "duplicate_id") ? ["fix: agent-flow import && agent-flow export  (higher version wins)"] : []),
         ].join("\n"),
       );
       return res.errors.length ? 1 : 0;

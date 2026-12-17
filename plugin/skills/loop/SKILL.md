@@ -23,6 +23,7 @@ This follows the synthet-code-framework `autonomous-run-contract`. State it to t
   - a StopFailure (rate limit, billing, …),
   - no progress since the last continuation,
   - a ticket goes `blocked`, or `needs-human` comes up.
+  Stopping is not handing off to a terminal. For `needs-human`, ask the user in this session with `flow_human_action {id, action: "unblock", reason}` (the reason names the escalation); if they accept, arm the loop again. If they decline or don't answer, report the blocker and stop.
 - **Revert rule:** never leave red work. Release with a reason, or block, instead.
 - **Human gates:** PR merges, and anything destructive.
 

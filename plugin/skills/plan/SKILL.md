@@ -29,6 +29,8 @@ Each task or ticket needs:
 - **Pattern**: an existing file to imitate,
 - **Done when**: testable acceptance criteria.
 
+**Public tracker.** If the snapshot (`tickets.jsonl`) is committed to a public repository, keep private repository, skill and host names out of titles, bodies and criteria. Write such a criterion as the public/private split: public items by name, private ones as one generic item recorded in the owner's private workspace. A public deliverable can never satisfy a criterion that names private items.
+
 Split along module boundaries. Express ordering as dependencies (`Depends on: T-1`). Parallel-safe tasks get no edge between them.
 
 ## 3. Import

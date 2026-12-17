@@ -12,6 +12,7 @@ import { mcpStep } from "../src/mcp/steps.js";
 import { primeContext } from "../src/core/context.js";
 import { defaultConfig } from "../src/core/config.js";
 import { FlowStore } from "../src/core/store.js";
+import type { FlowError } from "../src/core/errors.js";
 import { flowPaths } from "../src/core/paths.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { tempDir } from "./helpers.js";
@@ -248,7 +249,7 @@ describe("flow_human_action asks the user in a dialog", () => {
   afterEach(() => vi.unstubAllEnvs());
   const yes: ElicitResult = { action: "accept", content: { confirm: true } };
 
-  it("approves the agent's own ticket once the user ticks the box, keeping the agent as actor", async () => {
+  it("approves the agent's own ticket once the user accepts, keeping the agent as actor", async () => {
     vi.stubEnv("USER", "");
     vi.stubEnv("USERNAME", "owner");
     const { call, store, asked, inReview } = await connectAsking(yes);
@@ -284,7 +285,11 @@ describe("flow_human_action asks the user in a dialog", () => {
   it.each([
     ["declines", { action: "decline" } as ElicitResult],
     ["cancels", { action: "cancel" } as ElicitResult],
-    ["accepts with the box unticked", { action: "accept", content: { confirm: false } } as ElicitResult],
+    ["accepts with the box set to No", { action: "accept", content: { confirm: false } } as ElicitResult],
+    ["accepts with no form content", { action: "accept" } as ElicitResult],
+    ["accepts with an empty form", { action: "accept", content: {} } as ElicitResult],
+    ["accepts with a string No", { action: "accept", content: { confirm: "false" } } as unknown as ElicitResult],
+    ["accepts with a number", { action: "accept", content: { confirm: 0 } } as unknown as ElicitResult],
   ])("refuses and writes nothing when the user %s", async (_what, answer) => {
     const { call, store, asked, inReview } = await connectAsking(answer);
     const id = await inReview();
@@ -322,13 +327,72 @@ describe("flow_human_action asks the user in a dialog", () => {
     expect(asked).toHaveLength(0);
   });
 
+  it("refuses and writes nothing when the user does not answer, and says the dialog waits in this session", async () => {
+    const store = FlowStore.open(":memory:", { config: defaultConfig() });
+    const ws = { paths: flowPaths(tempDir()), config: store.config, store, close: () => store.close() };
+    const { server } = createFlowMcpServer({ workspace: ws, actor: "claude:mcp-test" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1" }, { capabilities: { elicitation: {} } });
+    client.setRequestHandler(ElicitRequestSchema, async () => {
+      throw new Error("Request timed out");
+    });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(((await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }> }).content[0].text);
+    const t = await call("flow_create", { title: "Escalated", ready: true });
+    await call("flow_claim", { id: t.id });
+    await call("flow_transition", { id: t.id, action: "block", reason: "stuck" });
+    const before = store.events({ ticketId: t.id }).length;
+    const res = await call("flow_human_action", { id: t.id, action: "unblock", reason: "go on" });
+    expect(res.error.code).toBe("UNAUTHORIZED");
+    expect(res.error.next_steps.join(" ")).toContain("the dialog shows only in this session");
+    expect(store.get(t.id).status).toBe("blocked");
+    expect(store.events({ ticketId: t.id }).length).toBe(before);
+  });
+
   it("refuses without asking when the client cannot show a dialog", async () => {
     const { call, store, inReview } = await connectAsking(null);
     const id = await inReview();
     const res = await call("flow_human_action", { id, action: "approve", reason: "please" });
     expect(res.data.error.code).toBe("UNAUTHORIZED");
     expect(res.data.error.next_steps.join(" ")).toContain("dashboard");
+    expect(res.data.error.next_steps.join(" ")).not.toMatch(/run .* in a terminal|AGENT_FLOW_ACTOR/);
     expect(store.get(id).status).toBe("review");
+  });
+
+  it("approves on Accept with the box left at its default, Yes", async () => {
+    const { call, store, asked, inReview } = await connectAsking(yes);
+    const id = await inReview();
+    expect((await call("flow_human_action", { id, action: "approve", reason: "please" })).data.status).toBe("done");
+    expect(asked[0].message).toContain("Accept approves; Decline refuses.");
+    expect((asked[0] as unknown as { requestedSchema: { properties: { confirm: { default: boolean } } } }).requestedSchema.properties.confirm.default).toBe(true);
+    expect(store.get(id).status).toBe("done");
+  });
+
+  it("unblocks an escalated ticket as the user, which answers the needs-human escalation", async () => {
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Escalated", ready: true, labels: ["needs-human"] })).data;
+    await call("flow_claim", { id: t.id });
+    await call("flow_transition", { id: t.id, action: "block", reason: "three rejections", unblock_condition: "a human reviews the approach" });
+    expect(store.get(t.id).labels).toContain("needs-human");
+    expect((await call("flow_human_action", { id: t.id, action: "unblock", force: true, reason: "x".repeat(5) })).data.error.code).toBe("INVALID_ARGUMENT");
+    expect(asked).toHaveLength(0);
+    const res = await call("flow_human_action", { id: t.id, action: "unblock", reason: "the owner reviewed the approach; go on" });
+    expect(res.data.status).toBe("in_progress");
+    expect(res.data.labels).not.toContain("needs-human");
+    expect(asked[0].message).toContain("answering its needs-human escalation");
+    const ev = store.events({ ticketId: t.id }).find((e) => e.action === "ticket.unblocked");
+    expect(ev?.actor).toBe("claude:mcp-test");
+    expect(ev?.payload).toMatchObject({ approved_by: expect.stringMatching(/^human:/), via: "mcp-elicitation", labels_removed: ["needs-human"] });
+  });
+
+  it("a plain agent unblock still leaves the escalation standing", async () => {
+    const { call, store } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Escalated", ready: true, labels: ["needs-human"] })).data;
+    await call("flow_claim", { id: t.id });
+    await call("flow_transition", { id: t.id, action: "block", reason: "stuck" });
+    await call("flow_transition", { id: t.id, action: "unblock" });
+    expect(store.get(t.id).labels).toContain("needs-human");
   });
 
   it("an agent still cannot name a human actor, and is pointed at flow_human_action", async () => {
@@ -341,6 +405,26 @@ describe("flow_human_action asks the user in a dialog", () => {
 
 describe("FlowStore human approval", () => {
   const ticket = (store: FlowStore) => store.create({ title: "Gate", status: "ready" }, "claude:a").id;
+
+  it("points an agent's refused --force and status set at the in-session dialog, never a terminal", () => {
+    const store = FlowStore.open(":memory:", { config: defaultConfig() });
+    const id = ticket(store);
+    const steps = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (e) {
+        const err = e as FlowError;
+        expect(err.code).toBe("UNAUTHORIZED");
+        return err.nextSteps.join(" ");
+      }
+      throw new Error("expected a refusal");
+    };
+    const forced = steps(() => store.transition(id, "close", "claude:a", { force: true, reason: "x" }));
+    expect(forced).toContain(`flow_human_action {"id":"${id}","action":"close","force":true`);
+    const set = steps(() => store.setStatusAdmin(id, "done", "claude:a", "x"));
+    expect(set).toContain(`flow_human_action {"id":"${id}","action":"set_status","status":"done"`);
+    for (const s of [forced, set]) expect(s).toMatch(/don't send them to another shell/);
+  });
 
   it("counts only an approval a human gave", () => {
     const store = FlowStore.open(":memory:", { config: defaultConfig() });
@@ -492,6 +576,7 @@ describe("flow_human_action records the owner's criteria and decisions", () => {
     store.addAcceptance(t.id, `${"x".repeat(1000)} TAIL: and ship the secret feature`, "claude:mcp-test");
     const res = await call("flow_human_action", { id: t.id, action: "ac_verdict", ac_id: "AC-1", verdict: "Waived", reason: "replaced" });
     expect(res.data.error.code).toBe("INVALID_ARGUMENT");
+    expect(res.data.error.message).not.toContain("terminal");
     expect(asked).toHaveLength(0);
     expect(store.detail(t.id).acceptance[0].verdict).toBe("Unknown");
     expect(store.events({ ticketId: t.id }).some((e) => e.action === "ac.verified")).toBe(false);
@@ -513,6 +598,56 @@ describe("flow_human_action records the owner's criteria and decisions", () => {
     expect(res.data.error.code).toBe("VERSION_CONFLICT");
     expect(store.detail(t.id).acceptance[0]).toMatchObject({ text: "something else entirely", verdict: "Unknown" });
     expect(store.events({ ticketId: t.id }).some((e) => e.action === "ac.verified")).toBe(false);
+  });
+
+  it.each([
+    ["a zero-width space", "\u200B"],
+    ["a bidi override", "\u202E"],
+    ["a byte order mark", "\uFEFF"],
+    ["a tag character", "\u{E0041}"],
+    ["a Hangul filler", "\u3164"],
+    ["an escape code", "\u001B"],
+    ["a variation selector after a letter", "\uFE0F"],
+  ])("refuses text with %s before any dialog, on every path", async (_what, ch) => {
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Charter", ready: true, acceptance: ["works"] })).data;
+    store.addAcceptance(t.id, `keep the gate${ch}`, "claude:mcp-test");
+    const before = store.events({ ticketId: t.id }).length;
+    const hidden = `looks fine${ch}`;
+    for (const args of [
+      { action: "ac_add", text: hidden, reason: "please" },
+      { action: "note", text: hidden, reason: "please" },
+      { action: "note", text: "decided", reason: hidden },
+      { action: "ac_verdict", ac_id: "AC-1", verdict: "Waived", reason: hidden },
+      { action: "ac_verdict", ac_id: "AC-2", verdict: "Waived", reason: "please" },
+      { action: "set_status", status: "cancelled", reason: hidden },
+    ]) {
+      const res = await call("flow_human_action", { id: t.id, ...args });
+      expect.soft(res.data.error?.code, JSON.stringify(args)).toBe("INVALID_ARGUMENT");
+      expect.soft(res.data.error?.message).toContain(`U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`);
+    }
+    expect(asked).toHaveLength(0);
+    expect(store.events({ ticketId: t.id }).length).toBe(before);
+  });
+
+  it("accepts ordinary emoji and line breaks, and shows an invisible character in a title", async () => {
+    const { call, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Char\u200Bter", ready: true })).data;
+    const res = await call("flow_human_action", { id: t.id, action: "note", text: "ship it \u26A0\uFE0F\nthen rest", reason: "owner said so" });
+    expect(res.isError).toBe(false);
+    expect(asked[0].message).toContain("Note: ship it \u26A0\uFE0F then rest");
+    expect(asked[0].message).toContain('"Char<U+200B>ter"');
+  });
+
+  it("shows the whole reason it records for a status change, and refuses a longer one", async () => {
+    const { call, store, asked } = await connectAsking(yes);
+    const t = (await call("flow_create", { title: "Charter", ready: true })).data;
+    expect((await call("flow_human_action", { id: t.id, action: "set_status", status: "cancelled", reason: "r".repeat(601) })).data.error.code).toBe("INVALID_ARGUMENT");
+    expect(asked).toHaveLength(0);
+    const reason = `${"r".repeat(590)} TAIL`;
+    expect((await call("flow_human_action", { id: t.id, action: "set_status", status: "cancelled", reason })).data.status).toBe("cancelled");
+    expect(asked[0].message).toContain(`Agent's reason: ${reason}`);
+    expect(store.events({ ticketId: t.id }).find((e) => e.action === "ticket.status_set")!.payload.reason).toBe(reason);
   });
 
   it("shows the user everything it stores, and refuses what would not fit", async () => {

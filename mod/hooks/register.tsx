@@ -45,6 +45,11 @@ function statusText(s: Snapshot | null): string | undefined {
   return `⚑ ${head} · ready ${s.counts?.ready ?? 0}${review}${s.loop?.active ? ' · loop' : ''}`
 }
 
+/** `AGENT_FLOW_MOD_STATUS=off` leaves the status line to the user's own `statusLine` command. */
+async function isStatusOff($: EngineInterface): Promise<boolean> {
+  return ((await $.env.get('AGENT_FLOW_MOD_STATUS')) ?? '').trim().toLowerCase() === 'off'
+}
+
 let busy = false
 
 async function cliArgv($: EngineInterface): Promise<string[]> {
@@ -80,7 +85,7 @@ async function refresh($: EngineInterface): Promise<void> {
     // Hide lasts until the band would say something new: the bound ticket's status or the tickets waiting on a human change.
     if (prev?.ticket?.status !== next.ticket?.status || needsHumanKey(prev) !== needsHumanKey(next)) await update($, isBandHidden, () => false)
     await update($, snap, () => next)
-    $.ui.status(statusText(next))
+    if (!(await isStatusOff($))) $.ui.status(statusText(next))
   } finally {
     busy = false
   }

@@ -89,7 +89,7 @@ register({
 register({
   name: "hook",
   group: "agents",
-  summary: "Claude Code hook entry point: hook <session-start|pre-tool|post-tool|stop|stop-failure|task-completed|pre-compact|session-end>",
+  summary: "Claude Code hook entry point: hook <session-start|pre-tool|post-tool|post-tool-failure|stop|stop-failure|task-completed|pre-compact|session-end>",
   usage: "hook <event>   (reads the hook JSON on stdin)",
   async run(ctx) {
     const { runHook } = await import("../../hooks/index.js");

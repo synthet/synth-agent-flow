@@ -38,24 +38,31 @@ const BAND = {
   props: { hasSurvey: false, isWorking: false, maxRows: 4, bodyColumns: 80, scroll: { offset: 0, bodyRows: 4 }, view: {} },
 } as const
 
-function engine(on: On, snapshot: unknown = SNAPSHOT) {
+function engine(on: On, snapshot: unknown = SNAPSHOT, env: Record<string, string> = {}, seen = { status: 0, toast: 0 }) {
   on('command.register', () => ({ value: { command: 'flow-board' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'abcd1234-0000' }))
-  on('ui.toast', () => ({ value: undefined }))
-  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => {
+    seen.toast++
+    return { value: undefined }
+  })
+  on('ui.status', () => {
+    seen.status++
+    return { value: undefined }
+  })
   // Stands for the engine's own drawing when the mod hands a component on.
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
     return <Text>engine</Text>
   })
-  mock.env(on, {})
+  mock.env(on, env)
   mock.clock(on, { now: Date.parse('2026-11-06T12:00:00Z') })
   on('process.run', (_, e) => {
     expect(e.argv.slice(0, 3)).toEqual(['agent-flow', 'snapshot', '--json'])
     return { value: { exitCode: 0, stdout: JSON.stringify(snapshot), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
+  return seen
 }
 
 test('the pane shows the bound ticket, its AC verdicts and the ready queue', async ($, on) => {
@@ -144,4 +151,46 @@ test('a repo without agent-flow says so', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /agent-flow init/ }))).toBeDefined()
   await ui.unmount()
+})
+
+test('AGENT_FLOW_MOD_STATUS=off drops only the status entry', async ($, on) => {
+  const seen = engine(on, SNAPSHOT, { AGENT_FLOW_MOD_STATUS: 'off' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'flow-board' } as never) // origin/presentation are engine-stamped
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /af-k3x9q · review/ })).toBeDefined()
+  await pane.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /in review/ })).toBeDefined()
+  await band.unmount()
+  expect(seen.toast).toBeGreaterThan(0)
+  expect(seen.status).toBe(0)
+})
+
+test('the status entry stays on when AGENT_FLOW_MOD_STATUS is unset', async ($, on) => {
+  const seen = engine(on)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'flow-board' } as never) // origin/presentation are engine-stamped
+  // The refresh runs in the background; rendering gives it time to finish, as in the off test.
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /af-k3x9q · review/ })).toBeDefined()
+  await pane.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /in review/ })).toBeDefined()
+  await band.unmount()
+  expect(seen.status).toBeGreaterThan(0)
+})
+
+test('any other value of AGENT_FLOW_MOD_STATUS keeps the status entry', async ($, on) => {
+  const seen = engine(on, SNAPSHOT, { AGENT_FLOW_MOD_STATUS: 'on' })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'flow-board' } as never) // origin/presentation are engine-stamped
+  // The refresh runs in the background; rendering gives it time to finish, as in the off test.
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /af-k3x9q · review/ })).toBeDefined()
+  await pane.unmount()
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ type: 'Text', text: /in review/ })).toBeDefined()
+  await band.unmount()
+  expect(seen.status).toBeGreaterThan(0)
 })

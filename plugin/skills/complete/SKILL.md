@@ -34,5 +34,5 @@ Use the agent-flow MCP tools (`flow_*`) when they are connected, and call them y
    - `GATE_FAILED` tells you exactly what is missing. Fix it and submit again.
 7. **Get it reviewed.** Do **not** approve your own ticket; the tracker refuses it.
    Use the `task:request-review` skill. It gets a brief (`flow_review_brief {id}` [`agent-flow review <id> --brief`]) and hands it to an independent `task:reviewer` subagent, which approves or rejects under its own reviewer identity.
-   The swarm (`agent-flow review <id> --swarm`) or a human on the dashboard can approve too.
+   The swarm (`agent-flow review <id> --swarm`) can approve too, or the user in this session when they say they approve it: `flow_human_action {id, action: "approve", reason}` asks them in a dialog.
 8. Report the PR URL, the reviewer's verdict and the ticket state.

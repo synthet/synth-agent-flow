@@ -270,7 +270,7 @@ describe("snapshot export", () => {
     const { store } = makeStore();
     const t = store.create({ title: "T", body: "at D:\\Projects\\x" }, H);
     store.comment(t.id, "note", "see D:/Projects/y", H);
-    expect(store.importSnapshot(store.exportSnapshot(), "system:test")).toEqual({ inserted: 0, updated: 0, skipped: 1 });
+    expect(store.importSnapshot(store.exportSnapshot(), "system:test")).toEqual({ inserted: 0, updated: 0, skipped: 1, conflicts: [], takeovers: [] });
     expect(store.detail(t.id).body).toBe("at D:\\Projects\\x");
     expect(store.detail(t.id).comments[0].body).toBe("see D:/Projects/y");
   });
