@@ -642,6 +642,12 @@ register(
         [
           `inserted ${res.inserted}, updated ${res.updated}, skipped ${res.skipped}`,
           ...res.conflicts.map((c) => `  kept ${c.id} ${c.kept.status} v${c.kept.version}: the snapshot has it ${c.incoming.status} v${c.incoming.version}; check which is right`),
+          ...res.takeovers.flatMap((t) => [
+            t.removed
+              ? `  removed ${t.id}: ${t.by} took over its external_key ${t.external_key}`
+              : `  kept ${t.id} without its external_key ${t.external_key}: ${t.by} holds it now`,
+            ...t.links.map((l) => `    lost link: ${l.from} → ${l.to} (${l.kind})`),
+          ]),
         ].join("\n"),
       );
     },

@@ -299,9 +299,9 @@ describe("audit log and snapshot", () => {
     expect(store.exportSnapshot()).toBe(first);
     expect(first.trim().split("\n")).toHaveLength(3);
     const { store: fresh } = makeStore({}, undefined, clock);
-    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 3, updated: 0, skipped: 0, conflicts: [] });
+    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 3, updated: 0, skipped: 0, conflicts: [], takeovers: [] });
     expect(fresh.exportSnapshot()).toBe(first);
-    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 0, updated: 0, skipped: 3, conflicts: [] });
+    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 0, updated: 0, skipped: 3, conflicts: [], takeovers: [] });
     expect(fresh.get(a.id).parent).toBe(epic.id);
   });
 
@@ -331,7 +331,7 @@ describe("snapshot import precedence", () => {
     // PC-B released an expired claim: ready, v7, touched later than origin's close.
     store.importSnapshot(row(base, { status: "ready", version: 7, updated_at: "2026-12-07T14:05:00.000Z" }), "system:test");
     const res = store.importSnapshot(row(base, { status: "done", version: 15, updated_at: "2026-12-07T12:00:00.000Z" }), "system:test");
-    expect(res).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(res).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [] });
     expect(store.get(id).status).toBe("done");
     expect(store.get(id).version).toBe(15);
   });
@@ -345,7 +345,7 @@ describe("snapshot import precedence", () => {
     expect(store.get(id).status).toBe("done");
     // An older open copy is just stale: skipped without a conflict.
     const stale = store.importSnapshot(row(base, { status: "claimed", version: 3, updated_at: "2026-12-08T00:00:00.000Z" }), "system:test");
-    expect(stale).toEqual({ inserted: 0, updated: 0, skipped: 1, conflicts: [] });
+    expect(stale).toEqual({ inserted: 0, updated: 0, skipped: 1, conflicts: [], takeovers: [] });
     // A cancelled ticket is closed too.
     store.importSnapshot(row(base, { status: "cancelled", version: 6, updated_at: "2026-12-09T12:00:00.000Z" }), "system:test");
     expect(store.get(id).status).toBe("cancelled");
@@ -358,12 +358,12 @@ describe("snapshot import precedence", () => {
     // Same version, the open row touched later (claim/expire churn): the close wins.
     store.importSnapshot(row(base, { status: "ready", version: 10, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
     const tie = store.importSnapshot(row(base, { status: "done", version: 10, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test");
-    expect(tie).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(tie).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [] });
     expect(store.get(id).status).toBe("done");
     // The same holds for cancelled.
     const { store: c, id: cid, base: cbase } = seeded();
     c.importSnapshot(row(cbase, { status: "in_progress", version: 4, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
-    expect(c.importSnapshot(row(cbase, { status: "cancelled", version: 4, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(c.importSnapshot(row(cbase, { status: "cancelled", version: 4, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [] });
     expect(c.get(cid).status).toBe("cancelled");
     // A local open row with a higher version (maybe a reopen here) stays, but the close is reported, not dropped.
     const { store: other, id: id2, base: base2 } = seeded();
@@ -397,7 +397,7 @@ describe("snapshot import precedence", () => {
     incoming.deps = [];
     incoming.acceptance = [{ ac_id: "AC-1", text: "new", verdict: "Unknown", evidence: null }];
     incoming.comments = [{ kind: "note", actor: "human:y", body: "new note", created_at: "2026-12-16T00:00:00.000Z" }];
-    expect(store.importSnapshot(JSON.stringify(incoming), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [] });
+    expect(store.importSnapshot(JSON.stringify(incoming), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [] });
 
     for (const { id, kind } of links) expect.soft(exported(id).deps).toEqual([{ id: b, kind }]);
     const after = store.detail(b);
@@ -416,6 +416,74 @@ describe("snapshot import precedence", () => {
     expect(store.importSnapshot(peer.exportSnapshot(), "system:test").inserted).toBe(1);
     expect(store.get(theirs).title).toBe("peer copy");
     expect(() => store.get(local)).toThrow();
+  });
+
+  describe("when an external_key moves to another ticket", () => {
+    const parse = (text: string) => text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const byId = (store: FlowStore, id: string) => parse(store.exportSnapshot()).find((t) => t.id === id);
+    /** Tickets a (key K1) and b (key K2), each linked to by an unchanged ticket with every kind of link. */
+    function linked() {
+      const { store } = makeStore();
+      const a = store.create({ title: "Ticket a", external_key: "K1" }, H).id;
+      const b = store.create({ title: "Ticket b", external_key: "K2" }, H).id;
+      const links = [a, b].flatMap((to) =>
+        (["blocks", "parent", "discovered-from"] as const).map((kind) => {
+          const id = store.create({ title: `Links ${kind}` }, H).id;
+          store.addDep(id, to, kind, H);
+          return { id, to, kind };
+        }),
+      );
+      return { store, a, b, links };
+    }
+
+    it.each([
+      ["a first", false],
+      ["b first", true],
+    ])("two tickets that swap keys keep every link from unchanged tickets (%s)", (_name, reverse) => {
+      const { store, a, b, links } = linked();
+      store.recordSession({ session_id: "s1", ticket_id: b, actor: "claude:a" });
+      const rows = parse(store.exportSnapshot());
+      const changed = [a, b].map((id) => rows.find((r) => r.id === id)).map((r) => ({ ...r, version: r.version + 1, external_key: r.id === a ? "K2" : "K1" }));
+      if (reverse) changed.reverse();
+      const rest = rows.filter((r) => r.id !== a && r.id !== b);
+      const res = store.importSnapshot([...changed, ...rest].map((r) => JSON.stringify(r)).join("\n"), "system:test");
+      expect(res).toEqual({ inserted: 0, updated: 2, skipped: links.length, conflicts: [], takeovers: [] });
+      expect(byId(store, a).external_key).toBe("K2");
+      expect(byId(store, b).external_key).toBe("K1");
+      for (const l of links) expect.soft(byId(store, l.id).deps).toEqual([{ id: l.to, kind: l.kind }]);
+      expect(store.sessions(b).map((s) => s.session_id)).toEqual(["s1"]);
+    });
+
+    it("keeps a ticket whose own record is skipped, and reports that it lost its key", () => {
+      const { store, a, b, links } = linked();
+      const rows = parse(store.exportSnapshot());
+      // The snapshot gives b's key to a; its copy of b is older than the local one, so b's record is skipped.
+      const text = rows
+        .map((r) => (r.id === a ? { ...r, version: r.version + 1, external_key: "K2" } : r.id === b ? { ...r, version: r.version - 1, external_key: "K9" } : r))
+        .map((r) => JSON.stringify(r))
+        .join("\n");
+      const res = store.importSnapshot(text, "system:test");
+      expect(res.takeovers).toEqual([{ id: b, external_key: "K2", by: a, removed: false, links: [] }]);
+      expect(byId(store, b)).toMatchObject({ title: "Ticket b", external_key: null });
+      for (const l of links) expect.soft(byId(store, l.id).deps).toEqual([{ id: l.to, kind: l.kind }]);
+    });
+
+    it("reports a local ticket it removes, with every link that goes with it", () => {
+      const { store, a, b, links } = linked();
+      store.addDep(b, a, "blocks", H);
+      const { store: peer } = makeStore();
+      const theirs = peer.create({ title: "Peer copy", external_key: "K2" }, H).id;
+      const res = store.importSnapshot(peer.exportSnapshot(), "system:test");
+      expect(() => store.get(b)).toThrow();
+      expect(res.takeovers).toHaveLength(1);
+      expect(res.takeovers[0]).toMatchObject({ id: b, external_key: "K2", by: theirs, removed: true });
+      const lost = [...links.filter((l) => l.to === b).map((l) => ({ from: l.id, to: b, kind: l.kind })), { from: b, to: a, kind: "blocks" }];
+      expect(res.takeovers[0].links).toHaveLength(lost.length);
+      expect(res.takeovers[0].links).toEqual(expect.arrayContaining(lost));
+      // The audit log keeps what was removed, too.
+      const ev = store.events({}).find((e) => e.action === "snapshot.imported")!;
+      expect(ev.payload.takeovers).toEqual(res.takeovers);
+    });
   });
 
   it("keeps the normal cases: same version newer wins, equal keeps local, lower version loses", () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { main } from "../src/cli/main.js";
 import { tempDir } from "./helpers.js";
@@ -39,6 +40,22 @@ describe("cli", () => {
     await af(dir, ["ac", "verify", id, "AC-1", "--evidence", "ci green"], "codex:reviewer");
     expect((await af(dir, ["approve", id, "--json"], "codex:reviewer")).json().status).toBe("done");
     expect((await af(dir, ["audit", "verify", "--json"])).json().ok).toBe(true);
+  });
+
+  it("import names a ticket that lost its external_key, and the links that went with it", async () => {
+    const dir = repo();
+    await af(dir, ["init"]);
+    const snapshot = (id: string, title: string) => {
+      const file = path.join(dir, `${id}.jsonl`);
+      writeFileSync(file, JSON.stringify({ id, title, version: 1, external_key: "spec#T-1", updated_at: "2026-12-17T00:00:00.000Z" }) + "\n");
+      return file;
+    };
+    await af(dir, ["import", snapshot("af-aaaaa", "Local copy")]);
+    const child = (await af(dir, ["create", "Linked", "--dep", "af-aaaaa", "--json"])).json().id as string;
+    const res = await af(dir, ["import", snapshot("af-bbbbb", "Peer copy")]);
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("removed af-aaaaa: af-bbbbb took over its external_key spec#T-1");
+    expect(res.stdout).toContain(`lost link: ${child} → af-aaaaa (blocks)`);
   });
 
   it("binds the ticket from the branch name", async () => {
