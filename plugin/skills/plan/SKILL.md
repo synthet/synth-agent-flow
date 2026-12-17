@@ -38,6 +38,7 @@ Split along module boundaries. Express ordering as dependencies (`Depends on: T-
   `agent-flow import-tasks tasks.md --spec spec.md --dry-run`, then run it again without `--dry-run`.
   - Task ids are `T-<n>`. Other ids fail format detection.
   - Write each spec criterion as `- **AC-1.** <sentence>`, with `.` or `:` after the id. Use whole numbers: an id like `AC-8b` is dropped without a warning (af-qx9vd).
+  - In the Depends on column only `T-<n>` entries count, and in the ACs column only exact `AC-<n>` entries. Anything else, such as an item-scoped `AGT-02/AC-1`, is dropped without a warning. If the source uses other ids, generate a `T-n` table from it rather than renaming the source; the framework's `elaborate-spec` skill does this with `spec_checks.py import-table`.
   - One tasks file makes one epic. For two epics, write two files and link them with `agent-flow dep add <id> <depends-on>`.
   - Import from the main checkout, not a git worktree: a worktree import records absolute paths (af-q85ap).
 - **Spec Kit** (`- [ ] T001 [P] …`): `agent-flow import-tasks specs/<feature>/tasks.md`.
