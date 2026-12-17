@@ -41,6 +41,17 @@ export interface ImportConflict {
   kept: { status: Status; version: number };
   incoming: { status: Status; version: number };
 }
+/** A local ticket that lost its `external_key` to another ticket in an imported snapshot. */
+export interface ImportTakeover {
+  id: string;
+  external_key: string;
+  /** The ticket that holds the key now. */
+  by: string;
+  /** True: the local ticket is not in the snapshot and was replaced. False: it was kept, without the key. */
+  removed: boolean;
+  /** Links from and to a removed ticket, which went with it. */
+  links: Array<{ from: string; to: string; kind: DepKind }>;
+}
 
 /**
  * The next step for a refusal only the user can lift: ask them in this session, through the MCP approval dialog.
@@ -1345,9 +1356,14 @@ export class FlowStore {
    * `updated_at`. A done or cancelled ticket is never replaced by an open copy: that would undo a close
    * without a reopen, so it is kept and listed in `conflicts`. A closed copy replaces an open row of the same or a
    * lower version; an open row with a higher version (maybe a reopen here) is kept and the close is listed in
-   * `conflicts`. Returns counts.
+   * `conflicts`. An `external_key` belongs to one ticket: when an imported ticket takes it from a local one, a local
+   * ticket that is also in the snapshot only gives up the key, and one that is not is removed with its links. Both are
+   * listed in `takeovers`, unless the ticket's own record then sets its new key (two tickets that swap keys). Returns counts.
    */
-  importSnapshot(text: string, actor: string): { inserted: number; updated: number; skipped: number; conflicts: ImportConflict[] } {
+  importSnapshot(
+    text: string,
+    actor: string,
+  ): { inserted: number; updated: number; skipped: number; conflicts: ImportConflict[]; takeovers: ImportTakeover[] } {
     const records = text
       .split("\n")
       .filter((l) => l.trim())
@@ -1356,6 +1372,8 @@ export class FlowStore {
     let updated = 0;
     let skipped = 0;
     const conflicts: ImportConflict[] = [];
+    const inSnapshot = new Set(records.map((r) => String(r.id)));
+    const takeovers = new Map<string, ImportTakeover>();
     return this.tx(() => {
       const pendingDeps: Array<[string, string, string]> = [];
       for (const r of records) {
@@ -1422,7 +1440,23 @@ export class FlowStore {
         };
         const cols = Object.keys(values);
         // The imported ticket takes over its external_key from a local ticket with another id.
-        this.db.prepare("DELETE FROM tickets WHERE external_key = ? AND id <> ?").run(values.external_key, id);
+        const holder = this.db.prepare("SELECT id, external_key FROM tickets WHERE external_key = ? AND id <> ?").get(values.external_key, id) as
+          | { id: string; external_key: string }
+          | undefined;
+        if (holder) {
+          // A ticket the snapshot also has is a different ticket, not a local copy of this one: deleting it would drop links to it.
+          const removed = !inSnapshot.has(holder.id);
+          const links = removed
+            ? (this.db
+                .prepare('SELECT ticket_id AS "from", depends_on AS "to", kind FROM deps WHERE ticket_id = ? OR depends_on = ? ORDER BY ticket_id, depends_on, kind')
+                .all(holder.id, holder.id) as unknown as ImportTakeover["links"]).map((l) => ({ ...l }))
+            : [];
+          if (removed) this.db.prepare("DELETE FROM tickets WHERE id = ?").run(holder.id);
+          else this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
+          takeovers.set(holder.id, { ...holder, by: id, removed, links });
+        }
+        // This record sets the ticket's own key, so a key it gave up earlier in this import is not a loss.
+        takeovers.delete(id);
         // Update in place: REPLACE deletes the row first, and the cascade drops every other ticket's link to it.
         this.db
           .prepare(
@@ -1452,8 +1486,11 @@ export class FlowStore {
           this.db.prepare("INSERT OR IGNORE INTO deps (ticket_id, depends_on, kind, created_at) VALUES (?,?,?,?)").run(id, on, kind, this.now());
         }
       }
-      if (inserted || updated) this.emit("snapshot.imported", actor, null, { inserted, updated, skipped });
-      return { inserted, updated, skipped, conflicts };
+      const taken = [...takeovers.values()];
+      if (inserted || updated) {
+        this.emit("snapshot.imported", actor, null, { inserted, updated, skipped, ...(taken.length ? { takeovers: taken } : {}) });
+      }
+      return { inserted, updated, skipped, conflicts, takeovers: taken };
     });
   }
 
