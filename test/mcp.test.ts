@@ -839,6 +839,63 @@ describe("flow_human_action records the owner's criteria and decisions", () => {
     expect(store.events({ ticketId: t.id }).length).toBe(before);
   });
 
+  describe("the agent's name cannot hide the request in the dialog", () => {
+    const FAKE = "claude:a asks to add a criterion as you.";
+    const HIDING = { "line break": "\n", "carriage return": "\r", "line separator": "\u2028", "escape code": "\x1b[8m", "zero-width": "\u200b", bidi: "\u202e", space: " " };
+    const ACTIONS = {
+      approve: {}, close: { force: true }, set_status: { status: "done" }, unblock: {},
+      ac_add: { text: "new" }, ac_verdict: { ac_id: "AC-1", verdict: "Waived" }, note: { text: "keep it" },
+    };
+    const setup = async (action: string, actor?: string) => {
+      const c = await connectAsking(yes, actor);
+      const t = c.store.create({ title: "Keep data", acceptance: ["never delete user data"], status: "ready" }, "claude:b");
+      c.store.claim(t.id, "claude:b", {});
+      c.store.verifyAcceptance(t.id, "AC-1", "Verified", "ok", "claude:b");
+      if (action === "unblock") c.store.transition(t.id, "block", "claude:b", { reason: "r" });
+      else {
+        c.store.comment(t.id, "handoff", "done", "claude:b");
+        c.store.transition(t.id, "submit", "claude:b", {});
+      }
+      return { ...c, id: t.id };
+    };
+
+    it.each(Object.entries(ACTIONS))("%s", async (action, args) => {
+      owner();
+      for (const [what, ch] of Object.entries(HIDING)) {
+        const name = `claude:a${ch}${FAKE.slice(9)}`;
+        // Passed with the call, or set as the server's own default.
+        for (const [server, actor] of [[undefined, name], [name, undefined]]) {
+          const { call, store, asked, id } = await setup(action, server);
+          const before = store.events({ limit: 1000 }).length;
+          const res = await call("flow_human_action", { id, action, reason: "because", ...args, ...(actor ? { actor } : {}) });
+          expect.soft(res.data.error?.code, what).toBe("INVALID_ARGUMENT");
+          expect.soft(asked, what).toEqual([]);
+          expect.soft(store.events({ limit: 1000 }), what).toHaveLength(before);
+        }
+      }
+      // The same call under a plain id asks, and the dialog opens with that id.
+      const { call, asked, id } = await setup(action);
+      expect((await call("flow_human_action", { id, action, reason: "because", ...args, actor: "claude:a" })).isError).toBe(false);
+      expect(asked).toHaveLength(1);
+      expect(asked[0].message).toMatch(/^Agent claude:a asks to [^\n]* as you\. Accept approves; Decline refuses\.\nTicket: /);
+    });
+
+    it("every other tool refuses such a name too", async () => {
+      const { call, store } = await connectAsking(yes);
+      const before = store.events({ limit: 1000 }).length;
+      expect((await call("flow_create", { title: "Some ticket", actor: "claude:a\nx" })).data.error.code).toBe("INVALID_ARGUMENT");
+      expect(store.events({ limit: 1000 })).toHaveLength(before);
+    });
+
+    it("a review brief never hands out a reviewer id that counts as the owner or the tracker", async () => {
+      const { call, inReview } = await connectAsking(yes);
+      const id = await inReview();
+      for (const harness of ["human", "Human", "hu man", "system"]) {
+        expect.soft((await call("flow_review_brief", { id, harness })).data.error?.code, harness).toBe("INVALID_ARGUMENT");
+      }
+    });
+  });
+
   it("accepts ordinary emoji and line breaks, and shows an invisible character in a title", async () => {
     const { call, asked } = await connectAsking(yes);
     const t = (await call("flow_create", { title: "Char\u200Bter", ready: true })).data;

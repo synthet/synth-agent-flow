@@ -10,7 +10,7 @@ import { currentBranch } from "../core/paths.js";
 import { applyAction, claimTicket } from "../core/service.js";
 import { canTransition, type Action } from "../core/states.js";
 import { actorKind, type HumanApproval } from "../core/store.js";
-import { inline, invisibleIn } from "../core/render.js";
+import { inline, invisibleIn, isActorId, token } from "../core/render.js";
 import { localHuman, openWorkspace, resolveActor, type Workspace } from "../core/workspace.js";
 import { registerQuietly } from "../core/registry.js";
 import { applyPlan, buildPlan, type ImportFormat } from "../importers/index.js";
@@ -105,7 +105,12 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         nextSteps: ["to act with the user's authority, call flow_human_action: it asks the user in a dialog"],
       });
     }
-    return a ?? defaultActor;
+    const actor = a ?? defaultActor;
+    // The actor opens the approval dialog, so text in it could hide the real request. The server's own default is checked too.
+    if (actorKind(actor) === "agent" && !isActorId(actor)) {
+      throw new FlowError("INVALID_ARGUMENT", `bad actor ${token(actor.slice(0, 120))}: use <harness>:<session>, letters, digits and _ . @ : - only`);
+    }
+    return actor;
   };
   const server = new McpServer(
     { name: "agent-flow", version: "0.1.0" },
@@ -568,8 +573,8 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
         actorKind(requester) === "agent"
           ? askUser(
               [
-                `${requester} asks to ${what} as you. Accept approves; Decline refuses.`,
-                `Ticket: ${t.id} "${flat(inline(t.title), 120)}", now ${t.status}.`,
+                `Agent ${token(requester)} asks to ${inline(what)} as you. Accept approves; Decline refuses.`,
+                `Ticket: ${token(t.id)} "${flat(inline(t.title), 120)}", now ${t.status}.`,
                 ...extra,
                 // A verdict's reason is its evidence, and is already shown as that.
                 ...(a.action === "ac_verdict" ? [] : [`Agent's reason: ${flat(a.reason, 600)}`]),

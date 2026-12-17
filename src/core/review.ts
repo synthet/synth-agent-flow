@@ -47,6 +47,8 @@ export function reviewBrief(ws: Workspace, id: string, requestedBy: string, opts
     });
   }
   const harness = (opts.harness ?? harnessOf(requestedBy)).toLowerCase().replace(/[^a-z0-9_-]/g, "") || "agent";
+  // Such an id would count as the owner, or as the tracker itself, and not as an independent agent.
+  if (harness === "human" || harness === "system") throw new FlowError("INVALID_ARGUMENT", `--harness ${harness} is not an agent harness: use e.g. claude or codex`);
   const reviewer = `${harness}:review-${id}-${randomBytes(3).toString("hex")}`;
   const base = inline(ws.config.defaultBranch);
   // The brief asks the reviewer to run commands with the branches in them: an odd name (an imported row, a config value) is left out.

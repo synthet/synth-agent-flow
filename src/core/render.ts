@@ -43,6 +43,9 @@ export const jsonBlock = (v: unknown): string => escapeInvisible(JSON.stringify(
 /** A branch name that is safe inside a shell command shown to someone who will run it. */
 export const isBranchName = (s: string): boolean => /^(?!-)[\p{L}\p{N}_./@+#=,%-]{1,250}$/u.test(s);
 
+/** `claude:<session>`: one plain word, since the caller picks it and the approval dialog opens with it. */
+export const isActorId = (s: string): boolean => /^[a-z][a-z0-9_-]*:[\w.@:-]{1,80}$/i.test(s);
+
 export interface OwnerApprovals {
   waived: Array<{ ac_id: string; text: string; reason: string | null; by: string }>;
   added: Array<{ ac_id: string; text: string; by: string }>;
