@@ -9,6 +9,7 @@ import { FlowError } from "./errors.js";
 import { renameWithRetry } from "./fsutil.js";
 import { newTicketId } from "./ids.js";
 import { scrubMachinePaths, scrubNullable } from "./redact.js";
+import { isBranchName, token } from "./render.js";
 import { RULES, canTransition, type Action } from "./states.js";
 import type {
   AcceptanceCriterion,
@@ -112,6 +113,34 @@ function checkedApproval(a: HumanApproval | undefined): HumanApproval | null {
   if (!a) return null;
   if (actorKind(a.by) !== "human") throw new FlowError("UNAUTHORIZED", `only a human can approve on a human's behalf, not ${a.by}`);
   return a;
+}
+
+const VERDICTS: Verdict[] = ["Verified", "Failed", "Unknown", "Waived"];
+const COMMENT_KINDS: CommentKind[] = ["note", "handoff", "review", "system"];
+
+/** Ids are printed beside the tracker's own words and in commands, so they are plain tokens. */
+function checkId(what: string, value: string): string {
+  if (!/^[A-Za-z0-9][\w.-]{0,63}$/.test(value)) throw new FlowError("INVALID_ARGUMENT", `${what} ${token(value.slice(0, 80))} is not valid: use letters, digits, "-", "_" and "."`);
+  return value;
+}
+
+function checkBranch(value: string | null | undefined): void {
+  if (value && !isBranchName(value)) throw new FlowError("INVALID_ARGUMENT", `branch ${token(value.slice(0, 80))} is not a plain branch name`);
+}
+
+/** A snapshot is a file anyone can edit: refuse values the tracker itself would never write, naming the ticket. Nothing is imported then. */
+function checkRecord(r: Record<string, unknown>): void {
+  const id = checkId("ticket id", String(r.id));
+  const oneOf = (what: string, v: unknown, allowed: readonly string[]) => {
+    if (!allowed.includes(String(v))) throw new FlowError("INVALID_ARGUMENT", `snapshot ticket ${id}: ${what} ${token(String(v).slice(0, 80))} is not one of ${allowed.join(", ")}`);
+  };
+  oneOf("status", r.status ?? "backlog", STATUSES);
+  checkBranch(r.branch as string | null);
+  for (const a of (r.acceptance as Array<Record<string, unknown>>) ?? []) {
+    checkId(`${id}: criterion id`, String(a.ac_id));
+    oneOf("verdict", a.verdict ?? "Unknown", VERDICTS);
+  }
+  for (const c of (r.comments as Array<Record<string, unknown>>) ?? []) oneOf("note kind", c.kind, COMMENT_KINDS);
 }
 
 export type EventListener = (event: FlowEvent) => void;
@@ -531,7 +560,7 @@ export class FlowStore {
           | undefined;
         if (existing) return this.get(existing.id);
       }
-      let id = input.id ?? newTicketId(this.config.prefix);
+      let id = input.id !== undefined ? checkId("ticket id", input.id) : newTicketId(this.config.prefix);
       if (input.id && this.exists(input.id)) throw new FlowError("INVALID_ARGUMENT", `ticket ${input.id} already exists`);
       while (this.exists(id)) id = newTicketId(this.config.prefix);
       const now = this.now();
@@ -560,7 +589,7 @@ export class FlowStore {
         );
       (input.acceptance ?? []).forEach((ac, i) => {
         const text = typeof ac === "string" ? ac : ac.text;
-        const acId = (typeof ac === "string" ? undefined : ac.ac_id) ?? `AC-${i + 1}`;
+        const acId = checkId("criterion id", (typeof ac === "string" ? undefined : ac.ac_id) ?? `AC-${i + 1}`);
         this.db
           .prepare("INSERT INTO acceptance_criteria (ticket_id, ac_id, text, updated_at) VALUES (?,?,?,?)")
           .run(id, acId, text, now);
@@ -580,6 +609,7 @@ export class FlowStore {
     checkEnum("type", patch.type, TICKET_TYPES);
     checkEnum("priority", patch.priority, PRIORITIES);
     checkEnum("lane", patch.lane, LANES);
+    checkBranch(patch.branch);
     return this.tx(() => {
       const row = this.row(id);
       if (expectedVersion !== undefined && Number(row.version) !== expectedVersion) {
@@ -617,6 +647,7 @@ export class FlowStore {
 
   addAcceptance(id: string, text: string, actor: string, acId?: string, opts: { humanApproval?: HumanApproval } = {}): AcceptanceCriterion {
     const approval = checkedApproval(opts.humanApproval);
+    if (acId !== undefined) checkId("criterion id", acId);
     return this.tx(() => {
       this.row(id);
       // One past the highest number, not the count: after a gap the count names a criterion that exists, and REPLACE would drop it.
@@ -644,7 +675,7 @@ export class FlowStore {
     /** `expectText`: the criterion's text the approver saw; the verdict lands only if it is still that text. */
     opts: { humanApproval?: HumanApproval; expectText?: string } = {},
   ): AcceptanceCriterion {
-    if (!["Verified", "Failed", "Unknown", "Waived"].includes(verdict)) throw new FlowError("INVALID_ARGUMENT", `bad verdict ${verdict}`);
+    if (!VERDICTS.includes(verdict)) throw new FlowError("INVALID_ARGUMENT", `bad verdict ${verdict}`);
     if (verdict === "Verified" && !evidence?.trim()) {
       throw new FlowError("INVALID_ARGUMENT", "Verified needs evidence (test output, command, file:line)");
     }
@@ -727,7 +758,7 @@ export class FlowStore {
 
   comment(id: string, kind: CommentKind, body: string, actor: string, opts: { humanApproval?: HumanApproval } = {}): Comment {
     if (!body.trim()) throw new FlowError("INVALID_ARGUMENT", "comment body is empty");
-    if (!["note", "handoff", "review", "system"].includes(kind)) throw new FlowError("INVALID_ARGUMENT", `bad comment kind ${kind}`);
+    if (!COMMENT_KINDS.includes(kind)) throw new FlowError("INVALID_ARGUMENT", `bad comment kind ${kind}`);
     const approval = checkedApproval(opts.humanApproval);
     if (approval && kind !== "note") throw new FlowError("INVALID_ARGUMENT", "an owner decision is a note");
     // Only the store writes the marker: an agent typing it would pass its own words off as the owner's.
@@ -1484,6 +1515,7 @@ export class FlowStore {
     let updated = 0;
     let skipped = 0;
     const conflicts: ImportConflict[] = [];
+    records.forEach(checkRecord);
     const inSnapshot = new Set(records.map((r) => String(r.id)));
     const takeovers = new Map<string, ImportTakeover>();
     return this.tx(() => {
@@ -1521,7 +1553,7 @@ export class FlowStore {
             }
           }
         }
-        const ms = (v: unknown) => (typeof v === "string" ? Date.parse(v) : null);
+        const ms = (v: unknown) => (typeof v === "string" ? Date.parse(v) || null : null);
         const values: Record<string, SQLInputValue> = {
           id,
           type: String(r.type ?? "feature"),

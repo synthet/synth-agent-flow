@@ -10,6 +10,7 @@ import { currentBranch } from "../core/paths.js";
 import { applyAction, claimTicket } from "../core/service.js";
 import { canTransition, type Action } from "../core/states.js";
 import { actorKind, type HumanApproval } from "../core/store.js";
+import { inline, invisibleIn } from "../core/render.js";
 import { localHuman, openWorkspace, resolveActor, type Workspace } from "../core/workspace.js";
 import { registerQuietly } from "../core/registry.js";
 import { applyPlan, buildPlan, type ImportFormat } from "../importers/index.js";
@@ -518,16 +519,9 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
     return { by: localHuman(), via: "mcp-elicitation" };
   }
 
-  /**
-   * Characters a dialog does not show or that reorder the text around them (zero-width, bidi, tags, control codes).
-   * A variation selector right after an emoji is ordinary text.
-   */
-  const INVISIBLE = /(?<!\p{Extended_Pictographic})[\uFE0E\uFE0F]|(?![\uFE0E\uFE0F\t\n\r])[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}]/gu;
-  const codePoint = (ch: string) => `U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
-  const showInvisible = (s: string) => s.replace(INVISIBLE, (ch) => `<${codePoint(ch)}>`);
   /** Text the user is asked to approve must be all visible: an invisible character is hidden text. */
   function refuseInvisible(what: string, s: string): void {
-    const found = [...new Set(s.match(INVISIBLE) ?? [])].map(codePoint);
+    const found = invisibleIn(s);
     if (found.length) {
       throw new FlowError("INVALID_ARGUMENT", `${what} contains characters the dialog cannot show the user (${found.slice(0, 5).join(", ")}); remove them first`);
     }
@@ -575,7 +569,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
           ? askUser(
               [
                 `${requester} asks to ${what} as you. Accept approves; Decline refuses.`,
-                `Ticket: ${t.id} "${flat(showInvisible(t.title), 120)}", now ${t.status}.`,
+                `Ticket: ${t.id} "${flat(inline(t.title), 120)}", now ${t.status}.`,
                 ...extra,
                 // A verdict's reason is its evidence, and is already shown as that.
                 ...(a.action === "ac_verdict" ? [] : [`Agent's reason: ${flat(a.reason, 600)}`]),
