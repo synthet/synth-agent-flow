@@ -230,7 +230,7 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .verdict { flex-shrink: 0; width: 74px; padding: 0 6px; border-radius: 3px; font-size: 11px; font-weight: 600; text-align: center; height: 20px; line-height: 20px; }
 .verdict.Verified { background: var(--success-bg); color: var(--success); }
 .verdict.Failed { background: var(--danger-bg); color: var(--danger); }
-.verdict.Unknown { background: var(--bg-elev); color: var(--text-2); }
+.verdict.Unknown, .verdict.Waived { background: var(--bg-elev); color: var(--text-2); }
 .ac-text { flex: 1; }
 .ac-evidence { color: var(--text-muted); font-size: 12px; font-family: var(--mono); word-break: break-word; }
 .ac-actions { display: flex; gap: 4px; align-self: start; }

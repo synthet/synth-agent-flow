@@ -428,7 +428,7 @@
 
     if (d.body.trim()) body.appendChild(el("div", { class: "section" }, el("h3", { text: "Spec" }), el("div", { class: "spec", text: d.body })));
 
-    const acs = el("div", { class: "section" }, el("h3", { text: `Acceptance criteria (${d.acceptance.filter((a) => a.verdict === "Verified").length}/${d.acceptance.length})` }));
+    const acs = el("div", { class: "section" }, el("h3", { text: `Acceptance criteria (${d.acceptance.filter((a) => a.verdict === "Verified" || a.waived_by).length}/${d.acceptance.length})` }));
     for (const a of d.acceptance) {
       acs.appendChild(el("div", { class: "ac" },
         el("span", { class: `verdict ${a.verdict}`, text: a.verdict }),
@@ -512,7 +512,7 @@
       let d;
       try { d = await wapi("GET", `/tickets/${t.id}`); } catch { continue; }
       const handoff = [...d.comments].reverse().find((c) => c.kind === "handoff");
-      const unverified = d.acceptance.filter((a) => a.verdict !== "Verified");
+      const unverified = d.acceptance.filter((a) => a.verdict !== "Verified" && !a.waived_by);
       root.appendChild(el("div", { class: "review-card" },
         el("div", { class: "row" }, el("span", { class: "mono", text: d.id }), el("span", { class: `chip ${d.priority}`, text: d.priority }),
           el("span", { class: "chip", text: `AC ${d.acceptance.length - unverified.length}/${d.acceptance.length}` }),

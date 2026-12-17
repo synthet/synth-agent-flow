@@ -8,6 +8,7 @@ import { FlowError, toFlowError } from "../core/errors.js";
 import { canonicalRoot, hubTokenFile, readRegistry, registerWorkspace, registryPath, rootKey, slug, unregisterWorkspace, workspaceAvailable, type RegistryEntry } from "../core/registry.js";
 import { applyAction } from "../core/service.js";
 import { actionForMove, actionsFrom, ACTIONS, type Action } from "../core/states.js";
+import { isActorId } from "../core/render.js";
 import { actorKind } from "../core/store.js";
 import type { Verdict } from "../core/types.js";
 import { openWorkspaceAt, type Workspace } from "../core/workspace.js";
@@ -345,7 +346,7 @@ export function startServer(ws: Workspace | null, opts: ServeOptions = {}): Prom
   const actorFor = (req: IncomingMessage, body: Record<string, unknown>): string => {
     const a = s(body.actor) ?? s(req.headers["x-flow-actor"]);
     if (!a) return defaultActor;
-    if (!/^[a-z][a-z0-9_-]*:[\w.@:-]{1,80}$/i.test(a)) throw new FlowError("INVALID_ARGUMENT", `bad actor ${a}`);
+    if (!isActorId(a)) throw new FlowError("INVALID_ARGUMENT", `bad actor ${a}`);
     return a;
   };
 

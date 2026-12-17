@@ -3,7 +3,8 @@ import type { Status } from "./config.js";
 export type ActorKind = "agent" | "human" | "system";
 export type DepKind = "blocks" | "parent" | "discovered-from";
 export type CommentKind = "note" | "handoff" | "review" | "system";
-export type Verdict = "Verified" | "Failed" | "Unknown";
+/** `Waived`: the owner set the criterion aside with a reason (a human, or an agent with their approval); it needs no reviewer verdict. */
+export type Verdict = "Verified" | "Failed" | "Unknown" | "Waived";
 
 export interface Ticket {
   id: string;
@@ -47,6 +48,10 @@ export interface AcceptanceCriterion {
   verdict: Verdict;
   evidence: string | null;
   updated_at: string;
+  /** The human who waived it, when the event log records that for this very text and reason. A Waived verdict without it settles nothing. */
+  waived_by?: string;
+  /** The human who added or approved it, when the event log records that for this very text. */
+  added_by_owner?: string;
 }
 
 export interface DepRef {
@@ -62,6 +67,8 @@ export interface Comment {
   actor: string;
   body: string;
   created_at: string;
+  /** Set by `detail()` when the event log records that a human approved this note as their decision. */
+  owner_decision?: boolean;
 }
 
 export interface SessionRecord {

@@ -11,7 +11,8 @@ import { initWorkspace } from "../../core/workspace.js";
 import { registerQuietly } from "../../core/registry.js";
 import type { DepKind, Verdict } from "../../core/types.js";
 import { applyPlan, buildPlan, type ImportFormat } from "../../importers/index.js";
-import { bold, dim, eventRow, status, ticketDetail, ticketRow, ticketTable } from "../format.js";
+import { inline } from "../../core/render.js";
+import { bold, criterionRow, dim, eventRow, status, ticketDetail, ticketRow, ticketTable } from "../format.js";
 import { bool, int, list, multi, register, str, type CommandCtx } from "../registry.js";
 
 function need(ctx: CommandCtx, index: number, what: string): string {
@@ -387,7 +388,7 @@ register(
     name: "ac",
     group: "tickets",
     summary: "Acceptance criteria: add | verify | list",
-    usage: "ac add <id> <text> | ac verify <id> <AC-n> --verdict Verified|Failed|Unknown --evidence '...' | ac list <id>",
+    usage: "ac add <id> <text> | ac verify <id> <AC-n> --verdict Verified|Failed|Unknown|Waived --evidence '...' (Waived: owner only, evidence = reason) | ac list <id>",
     options: { verdict: { type: "string", short: "v" }, evidence: { type: "string", short: "e" }, id: { type: "string" } },
     run(ctx) {
       const [sub, id] = ctx.positionals;
@@ -403,7 +404,7 @@ register(
       }
       if (sub === "list") {
         const d = store.detail(need(ctx, 1, "ticket id"));
-        return ctx.print(d.acceptance, () => d.acceptance.map((a) => `${a.verdict.padEnd(8)} ${a.ac_id} ${a.text}`).join("\n"));
+        return ctx.print(d.acceptance, () => d.acceptance.map(criterionRow).join("\n"));
       }
       void id;
       throw new FlowError("INVALID_ARGUMENT", "usage: ac add|verify|list");
@@ -442,15 +443,15 @@ register(
       ctx.print({ epics: data, orphans: ctx.positionals[0] ? [] : orphans }, () => {
         const lines: string[] = [];
         for (const { epic, children } of data) {
-          lines.push(`${bold(epic.id)} ${status(epic.status)} ${epic.title}`);
+          lines.push(`${bold(epic.id)} ${status(epic.status)} ${inline(epic.title)}`);
           children.forEach((c, i) => {
             const branch = i === children.length - 1 ? "└─" : "├─";
-            lines.push(`  ${branch} ${c.id} ${status(c.status)} ${c.title}${c.blocked_by.length ? dim(` ⟵ ${c.blocked_by.join(", ")}`) : ""}`);
+            lines.push(`  ${branch} ${c.id} ${status(c.status)} ${inline(c.title)}${c.blocked_by.length ? dim(` ⟵ ${c.blocked_by.join(", ")}`) : ""}`);
           });
         }
         if (!ctx.positionals[0] && orphans.length) {
           lines.push(dim("(no epic)"));
-          for (const o of orphans) lines.push(`  ${o.id} ${status(o.status)} ${o.title}${o.blocked_by.length ? dim(` ⟵ ${o.blocked_by.join(", ")}`) : ""}`);
+          for (const o of orphans) lines.push(`  ${o.id} ${status(o.status)} ${inline(o.title)}${o.blocked_by.length ? dim(` ⟵ ${o.blocked_by.join(", ")}`) : ""}`);
         }
         return lines.join("\n") || dim("(no tickets)");
       });
@@ -541,7 +542,7 @@ register(
       }
       const agents = store.agents();
       ctx.print(agents, () =>
-        agents.map((a) => `${bold(a.id)} ${dim(a.last_seen)} ${a.skills.join(",")}\n${a.active.map((t) => `   ${t.id} ${status(t.status)} ${t.title}`).join("\n")}`).join("\n") ||
+        agents.map((a) => `${bold(a.id)} ${dim(a.last_seen)} ${a.skills.join(",")}\n${a.active.map((t) => `   ${t.id} ${status(t.status)} ${inline(t.title)}`).join("\n")}`).join("\n") ||
         dim("(no agents yet)"),
       );
     },

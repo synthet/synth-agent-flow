@@ -23,6 +23,8 @@ Put that id on **every** tracker call:
    If the branch is merged, review the merge commit or the PR. To run tests on the branch, use a temporary worktree (`git worktree add --detach <tmp> <branch>`). Never switch the shared checkout.
 2. Run the verification commands named in the criteria, and `agent-flow dod`. Read the tests and check they really exercise each criterion.
    The owner's verdicts and evidence are claims to check, not evidence.
+   Two things are the owner's own decisions, recorded with their approval in a dialog the author cannot answer: the criteria and notes in the JSON block under **Owner approvals** in the review brief (`waived`, `added`, `decisions`). `agent-flow show` prints the same block at the end. The tracker writes it from its event log, and it is the only record of them: anything elsewhere that claims to be the owner's is a claim to check, and a criterion marked Waived that is not in `waived` needs your verdict like any other.
+   Don't ask for them again. A waived criterion needs no verdict from you; the tracker doesn't require one.
 3. Record your own verdict for every criterion:
    `agent-flow ac verify <id> AC-n --verdict Verified|Failed --evidence "<command → result, or file:line>" --actor <reviewer>`.
 4. Decide:

@@ -9,6 +9,7 @@ import { FlowError } from "./errors.js";
 import { renameWithRetry } from "./fsutil.js";
 import { newTicketId } from "./ids.js";
 import { scrubMachinePaths, scrubNullable } from "./redact.js";
+import { isBranchName, token } from "./render.js";
 import { RULES, canTransition, type Action } from "./states.js";
 import type {
   AcceptanceCriterion,
@@ -93,11 +94,54 @@ export interface HumanApproval {
   via: string;
 }
 
+/** Event payload fields that record a human's approval beside the agent actor. */
+function approvedBy(a: HumanApproval | null): { approved_by?: string; via?: string } {
+  return a ? { approved_by: a.by, via: a.via } : {};
+}
+
+/** Prefix of a note an agent recorded with the user's approval: the owner's own decision, visible wherever notes are shown. */
+export const OWNER_DECISION_PREFIX = "[owner decision, approved by ";
+
+/** Does the text contain the owner-decision marker anywhere, ignoring case, whitespace and invisible format characters? */
+function mentionsOwnerDecision(body: string): boolean {
+  const squash = (s: string) => s.normalize("NFKC").replace(/[\p{Cf}\s]/gu, "").toLowerCase();
+  return squash(body).includes(squash("[owner decision"));
+}
+
 /** A humanApproval counts only when a human gave it. */
 function checkedApproval(a: HumanApproval | undefined): HumanApproval | null {
   if (!a) return null;
   if (actorKind(a.by) !== "human") throw new FlowError("UNAUTHORIZED", `only a human can approve on a human's behalf, not ${a.by}`);
   return a;
+}
+
+const VERDICTS: Verdict[] = ["Verified", "Failed", "Unknown", "Waived"];
+const COMMENT_KINDS: CommentKind[] = ["note", "handoff", "review", "system"];
+
+/** Ids are printed beside the tracker's own words and in commands, so they are plain tokens. */
+function checkId(what: string, value: string): string {
+  if (!/^[A-Za-z0-9][\w.-]{0,63}$/.test(value)) throw new FlowError("INVALID_ARGUMENT", `${what} ${token(value.slice(0, 80))} is not valid: use letters, digits, "-", "_" and "."`);
+  return value;
+}
+
+function checkBranch(value: string | null | undefined): void {
+  if (value && !isBranchName(value)) throw new FlowError("INVALID_ARGUMENT", `branch ${token(value.slice(0, 80))} is not a plain branch name`);
+}
+
+/** A snapshot is a file anyone can edit: refuse values the tracker itself would never write, naming the ticket. Nothing is imported then. */
+function checkRecord(r: Record<string, unknown>): void {
+  const id = checkId("ticket id", String(r.id));
+  const oneOf = (what: string, v: unknown, allowed: readonly string[]) => {
+    if (!allowed.includes(String(v))) throw new FlowError("INVALID_ARGUMENT", `snapshot ticket ${id}: ${what} ${token(String(v).slice(0, 80))} is not one of ${allowed.join(", ")}`);
+  };
+  oneOf("status", r.status ?? "backlog", STATUSES);
+  checkBranch(r.branch as string | null);
+  for (const a of (r.acceptance as Array<Record<string, unknown>>) ?? []) {
+    checkId(`${id}: criterion id`, String(a.ac_id));
+    oneOf("verdict", a.verdict ?? "Unknown", VERDICTS);
+  }
+  for (const d of (r.deps as Array<Record<string, unknown>>) ?? []) oneOf("dependency kind", d.kind, ["blocks", "parent", "discovered-from"]);
+  for (const c of (r.comments as Array<Record<string, unknown>>) ?? []) oneOf("note kind", c.kind, COMMENT_KINDS);
 }
 
 export type EventListener = (event: FlowEvent) => void;
@@ -250,10 +294,11 @@ export class FlowStore {
       .all(...ids) as Array<{ ticket_id: string; depends_on: string; kind: string; status: string }>;
     const acs = this.db
       .prepare(
-        `SELECT ticket_id, COUNT(*) AS total, SUM(verdict = 'Verified') AS verified FROM acceptance_criteria
+        `SELECT ticket_id, COUNT(*) AS total, SUM(verdict = 'Verified') AS verified, SUM(verdict = 'Waived') AS waived FROM acceptance_criteria
          WHERE ticket_id IN (${marks}) GROUP BY ticket_id`,
       )
-      .all(...ids) as Array<{ ticket_id: string; total: number; verified: number }>;
+      .all(...ids) as Array<{ ticket_id: string; total: number; verified: number; waived: number }>;
+    for (const a of acs) if (a.waived) a.verified += this.acceptance(a.ticket_id).filter((x) => x.waived_by).length;
     const acMap = new Map(acs.map((a) => [a.ticket_id, a]));
     return rows.map((r) => {
       const id = String(r.id);
@@ -300,19 +345,47 @@ export class FlowStore {
     return this.hydrate([this.row(id)])[0];
   }
 
-  detail(id: string, opts: { events?: number } = {}): TicketDetail {
-    const ticket = this.get(id);
-    const acceptance = (
+  /**
+   * A ticket's criteria, with the owner's say on each one read from the event log. The row alone proves nothing: an import
+   * writes rows from a file anyone can edit. So a waiver or an addition counts as the owner's only while the latest event on
+   * that criterion records it for the text (and, for a waiver, the reason) the row still has.
+   */
+  private acceptance(id: string): AcceptanceCriterion[] {
+    const latest = new Map<string, { verdict?: string; text?: string; reason?: string; by: string | null }>();
+    const added = new Map<string, { text?: string; by: string | null }>();
+    const events = this.db
+      .prepare("SELECT actor, action, payload FROM events WHERE ticket_id = ? AND action IN ('ac.added','ac.verified') ORDER BY seq")
+      .all(id) as Array<{ actor: string; action: string; payload: string }>;
+    for (const e of events) {
+      const p = json<{ ac_id?: string; verdict?: string; text?: string; reason?: string; approved_by?: string }>(e.payload, {});
+      if (!p.ac_id) continue;
+      const by = [p.approved_by, e.actor].find((a) => a && actorKind(a) === "human") ?? null;
+      if (e.action === "ac.added") added.set(p.ac_id, { text: p.text, by });
+      latest.set(p.ac_id, { verdict: e.action === "ac.verified" ? p.verdict : undefined, text: p.text, reason: p.reason, by });
+    }
+    return (
       this.db
         .prepare("SELECT ac_id, text, verdict, evidence, updated_at FROM acceptance_criteria WHERE ticket_id = ? ORDER BY rowid")
         .all(id) as Row[]
-    ).map((r) => ({
-      ac_id: String(r.ac_id),
-      text: String(r.text),
-      verdict: r.verdict as Verdict,
-      evidence: (r.evidence as string | null) ?? null,
-      updated_at: iso(r.updated_at) ?? "",
-    }));
+    ).map((r) => {
+      const ac: AcceptanceCriterion = {
+        ac_id: String(r.ac_id),
+        text: String(r.text),
+        verdict: r.verdict as Verdict,
+        evidence: (r.evidence as string | null) ?? null,
+        updated_at: iso(r.updated_at) ?? "",
+      };
+      const w = latest.get(ac.ac_id);
+      if (ac.verdict === "Waived" && w?.verdict === "Waived" && w.by && w.text === ac.text && w.reason === ac.evidence) ac.waived_by = w.by;
+      const a = added.get(ac.ac_id);
+      if (a?.by && a.text === ac.text) ac.added_by_owner = a.by;
+      return ac;
+    });
+  }
+
+  detail(id: string, opts: { events?: number } = {}): TicketDetail {
+    const ticket = this.get(id);
+    const acceptance = this.acceptance(id);
     const ref = (sql: string): DepRef[] =>
       (this.db.prepare(sql).all(id) as Row[]).map((r) => ({
         id: String(r.id),
@@ -329,7 +402,9 @@ export class FlowStore {
     const children = ref(
       "SELECT t.id, d.kind, t.title, t.status FROM deps d JOIN tickets t ON t.id = d.ticket_id WHERE d.depends_on = ? AND d.kind = 'parent'",
     );
-    const comments = this.comments(id);
+    // The owner-decision flag comes from the event log's record of a human approval, never from the note's text.
+    const decided = this.ownerDecisionIds(id);
+    const comments = this.comments(id).map((c) => (decided.has(c.id) ? { ...c, owner_decision: true } : c));
     const sessions = this.sessions(id);
     const events = this.events({ ticketId: id, limit: opts.events ?? 100, order: "desc" }).reverse();
     return { ...ticket, acceptance, depends_on, dependents, children, comments, sessions, events };
@@ -486,7 +561,7 @@ export class FlowStore {
           | undefined;
         if (existing) return this.get(existing.id);
       }
-      let id = input.id ?? newTicketId(this.config.prefix);
+      let id = input.id !== undefined ? checkId("ticket id", input.id) : newTicketId(this.config.prefix);
       if (input.id && this.exists(input.id)) throw new FlowError("INVALID_ARGUMENT", `ticket ${input.id} already exists`);
       while (this.exists(id)) id = newTicketId(this.config.prefix);
       const now = this.now();
@@ -515,7 +590,7 @@ export class FlowStore {
         );
       (input.acceptance ?? []).forEach((ac, i) => {
         const text = typeof ac === "string" ? ac : ac.text;
-        const acId = (typeof ac === "string" ? undefined : ac.ac_id) ?? `AC-${i + 1}`;
+        const acId = checkId("criterion id", (typeof ac === "string" ? undefined : ac.ac_id) ?? `AC-${i + 1}`);
         this.db
           .prepare("INSERT INTO acceptance_criteria (ticket_id, ac_id, text, updated_at) VALUES (?,?,?,?)")
           .run(id, acId, text, now);
@@ -535,6 +610,7 @@ export class FlowStore {
     checkEnum("type", patch.type, TICKET_TYPES);
     checkEnum("priority", patch.priority, PRIORITIES);
     checkEnum("lane", patch.lane, LANES);
+    checkBranch(patch.branch);
     return this.tx(() => {
       const row = this.row(id);
       if (expectedVersion !== undefined && Number(row.version) !== expectedVersion) {
@@ -570,34 +646,69 @@ export class FlowStore {
     });
   }
 
-  addAcceptance(id: string, text: string, actor: string, acId?: string): AcceptanceCriterion {
+  addAcceptance(id: string, text: string, actor: string, acId?: string, opts: { humanApproval?: HumanApproval } = {}): AcceptanceCriterion {
+    const approval = checkedApproval(opts.humanApproval);
+    if (acId !== undefined) checkId("criterion id", acId);
     return this.tx(() => {
       this.row(id);
-      const count = (this.db.prepare("SELECT COUNT(*) AS n FROM acceptance_criteria WHERE ticket_id = ?").get(id) as { n: number }).n;
-      const ac = acId ?? `AC-${count + 1}`;
+      // One past the highest number, not the count: after a gap the count names a criterion that exists, and REPLACE would drop it.
+      const ids = this.db.prepare("SELECT ac_id FROM acceptance_criteria WHERE ticket_id = ?").all(id) as Array<{ ac_id: string }>;
+      const ac = acId ?? `AC-${Math.max(0, ...ids.map((r) => Number(/^AC-(\d+)/.exec(r.ac_id)?.[1] ?? 0))) + 1}`;
       this.db
         .prepare("INSERT OR REPLACE INTO acceptance_criteria (ticket_id, ac_id, text, updated_at) VALUES (?,?,?,?)")
         .run(id, ac, text, this.now());
       this.touch(id);
-      this.emit("ac.added", actor, id, { ac_id: ac, text });
+      this.emit("ac.added", actor, id, { ac_id: ac, text, ...approvedBy(approval) });
       return this.detail(id).acceptance.find((a) => a.ac_id === ac)!;
     });
   }
 
-  /** Record a verdict. `Verified` requires evidence (framework validate-implementation rule). */
-  verifyAcceptance(id: string, acId: string, verdict: Verdict, evidence: string | null, actor: string): AcceptanceCriterion {
-    if (!["Verified", "Failed", "Unknown"].includes(verdict)) throw new FlowError("INVALID_ARGUMENT", `bad verdict ${verdict}`);
+  /**
+   * Record a verdict. `Verified` requires evidence (framework validate-implementation rule). `Waived` is the owner's call: only a
+   * human, or an agent carrying their approval, may set it, and the evidence is the reason.
+   */
+  verifyAcceptance(
+    id: string,
+    acId: string,
+    verdict: Verdict,
+    evidence: string | null,
+    actor: string,
+    /** `expectText`: the criterion's text the approver saw; the verdict lands only if it is still that text. */
+    opts: { humanApproval?: HumanApproval; expectText?: string } = {},
+  ): AcceptanceCriterion {
+    if (!VERDICTS.includes(verdict)) throw new FlowError("INVALID_ARGUMENT", `bad verdict ${verdict}`);
     if (verdict === "Verified" && !evidence?.trim()) {
       throw new FlowError("INVALID_ARGUMENT", "Verified needs evidence (test output, command, file:line)");
     }
+    const approval = checkedApproval(opts.humanApproval);
+    if (verdict === "Waived") {
+      if (actorKind(actor) !== "human" && !approval) {
+        throw new FlowError("UNAUTHORIZED", "only the owner can waive a criterion", {
+          nextSteps: ["ask the user: flow_human_action {action: \"ac_verdict\", verdict: \"Waived\"} shows them a dialog"],
+        });
+      }
+      if (!evidence?.trim()) throw new FlowError("INVALID_ARGUMENT", "Waived needs a reason (--evidence)");
+    }
     return this.tx(() => {
+      if (opts.expectText !== undefined) {
+        const cur = this.db.prepare("SELECT text FROM acceptance_criteria WHERE ticket_id = ? AND ac_id = ?").get(id, acId) as { text: string } | undefined;
+        if (!cur) throw new FlowError("NOT_FOUND", `${acId} not found on ${id}`);
+        if (cur.text !== opts.expectText) {
+          throw new FlowError("VERSION_CONFLICT", `${acId} on ${id} changed after it was shown for approval; nothing recorded`, {
+            nextSteps: ["show the user the current criterion and ask again"],
+          });
+        }
+      }
       const res = this.db
         .prepare("UPDATE acceptance_criteria SET verdict = ?, evidence = ?, updated_at = ? WHERE ticket_id = ? AND ac_id = ?")
         .run(verdict, evidence, this.now(), id, acId);
       if (res.changes !== 1) throw new FlowError("NOT_FOUND", `${acId} not found on ${id}`);
       this.touch(id);
-      this.emit("ac.verified", actor, id, { ac_id: acId, verdict });
-      return this.detail(id).acceptance.find((a) => a.ac_id === acId)!;
+      const after = this.acceptance(id).find((a) => a.ac_id === acId)!;
+      // A waiver covers this text for this reason only, so the event says which.
+      const waiver = verdict === "Waived" ? { text: after.text, reason: evidence } : {};
+      this.emit("ac.verified", actor, id, { ac_id: acId, verdict, ...waiver, ...approvedBy(approval) });
+      return this.acceptance(id).find((a) => a.ac_id === acId)!;
     });
   }
 
@@ -646,16 +757,47 @@ export class FlowStore {
     return false;
   }
 
-  comment(id: string, kind: CommentKind, body: string, actor: string): Comment {
+  comment(id: string, kind: CommentKind, body: string, actor: string, opts: { humanApproval?: HumanApproval } = {}): Comment {
     if (!body.trim()) throw new FlowError("INVALID_ARGUMENT", "comment body is empty");
-    if (!["note", "handoff", "review", "system"].includes(kind)) throw new FlowError("INVALID_ARGUMENT", `bad comment kind ${kind}`);
+    if (!COMMENT_KINDS.includes(kind)) throw new FlowError("INVALID_ARGUMENT", `bad comment kind ${kind}`);
+    const approval = checkedApproval(opts.humanApproval);
+    if (approval && kind !== "note") throw new FlowError("INVALID_ARGUMENT", "an owner decision is a note");
+    // Only the store writes the marker: an agent typing it would pass its own words off as the owner's.
+    if (!approval && actorKind(actor) !== "human" && mentionsOwnerDecision(body)) {
+      throw new FlowError("UNAUTHORIZED", "only a note the user approved can be marked as an owner decision", {
+        nextSteps: ["ask the user: flow_human_action {action: \"note\"} shows them a dialog"],
+      });
+    }
+    // The agent stays the comment's actor; the prefix carries the owner's approval into show, the brief and exports.
+    const text = approval ? `${OWNER_DECISION_PREFIX}${approval.by} via ${approval.via}] ${body}` : body;
     return this.tx(() => {
       this.row(id);
-      const c = this.insertComment(id, kind, actor, body);
+      const c = this.insertComment(id, kind, actor, text);
       this.touch(id);
-      this.emit(kind === "handoff" ? "handoff.written" : "comment.added", actor, id, { kind, comment_id: c.id, length: body.length });
+      this.emit(kind === "handoff" ? "handoff.written" : "comment.added", actor, id, {
+        kind,
+        comment_id: c.id,
+        length: text.length,
+        ...(approval ? { owner_decision: true, ...approvedBy(approval) } : {}),
+      });
       return c;
     });
+  }
+
+  /**
+   * Ids of the notes a human approved as their own decision. Read from the append-only event log, which only
+   * `comment()` with a checked approval writes, never from the note's text.
+   */
+  ownerDecisionIds(id: string): Set<number> {
+    const rows = this.db
+      .prepare("SELECT actor, payload FROM events WHERE ticket_id = ? AND action = 'comment.added' ORDER BY seq")
+      .all(id) as Array<{ actor: string; payload: string }>;
+    const ids = new Set<number>();
+    for (const r of rows) {
+      const p = json<{ comment_id?: number; owner_decision?: boolean; approved_by?: string }>(r.payload, {});
+      if (p.owner_decision === true && typeof p.comment_id === "number" && p.approved_by && actorKind(p.approved_by) === "human") ids.add(p.comment_id);
+    }
+    return ids;
   }
 
   private insertComment(id: string, kind: CommentKind, actor: string, body: string): Comment {
@@ -869,7 +1011,7 @@ export class FlowStore {
           }
           // A human approves on the owner's evidence, also when an agent asked them to.
           if (this.config.independentReview && actorKind(actor) !== "human" && !approval && !force) this.checkIndependentReview(t, actor);
-          const unverified = this.detail(id).acceptance.filter((a) => a.verdict !== "Verified");
+          const unverified = this.detail(id).acceptance.filter((a) => a.verdict !== "Verified" && !a.waived_by);
           if (unverified.length && !force) {
             throw new FlowError("GATE_FAILED", `acceptance criteria not verified: ${unverified.map((a) => a.ac_id).join(", ")}`, {
               details: { unverified: unverified.map((a) => a.ac_id) },
@@ -948,6 +1090,8 @@ export class FlowStore {
     }
     const notOwn = this.detail(t.id, { events: 0 }).acceptance.filter((a) => {
       const l = last.get(a.ac_id);
+      // The owner set a waived criterion aside; there is nothing for the reviewer to check.
+      if (a.waived_by) return false;
       return !l || l.actor !== actor || l.verdict !== "Verified";
     });
     if (notOwn.length) {
@@ -1315,7 +1459,7 @@ export class FlowStore {
         blocked_reason: scrubNullable(rest.blocked_reason),
         unblock_condition: scrubNullable(rest.unblock_condition),
         deps,
-        acceptance: d.acceptance.map(({ updated_at: _u, ...a }) => ({ ...a, text: scrubMachinePaths(a.text), evidence: scrubNullable(a.evidence) })),
+        acceptance: d.acceptance.map(({ updated_at: _u, waived_by: _w, added_by_owner: _o, ...a }) => ({ ...a, text: scrubMachinePaths(a.text), evidence: scrubNullable(a.evidence) })),
         comments: d.comments.map(({ id: _i, ...c }) => ({ ...c, body: scrubMachinePaths(c.body) })),
       });
     });
@@ -1372,6 +1516,7 @@ export class FlowStore {
     let updated = 0;
     let skipped = 0;
     const conflicts: ImportConflict[] = [];
+    records.forEach(checkRecord);
     const inSnapshot = new Set(records.map((r) => String(r.id)));
     const takeovers = new Map<string, ImportTakeover>();
     return this.tx(() => {
@@ -1409,7 +1554,7 @@ export class FlowStore {
             }
           }
         }
-        const ms = (v: unknown) => (typeof v === "string" ? Date.parse(v) : null);
+        const ms = (v: unknown) => (typeof v === "string" ? Date.parse(v) || null : null);
         const values: Record<string, SQLInputValue> = {
           id,
           type: String(r.type ?? "feature"),
