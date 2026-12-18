@@ -81,6 +81,69 @@ describe("cli", () => {
     expect(bad.stderr).toContain("usage:");
   });
 
+  describe("global options before the subcommand", () => {
+    async function raw(args: string[]) {
+      let stdout = "";
+      let stderr = "";
+      const code = await main(args, { stdout: (s) => (stdout += `${s}\n`), stderr: (s) => (stderr += `${s}\n`) });
+      return { code, stdout, stderr };
+    }
+
+    it("approves with -C <dir> first, the same as with -C <dir> last", async () => {
+      const dir = repo();
+      await af(dir, ["init"]);
+      const approve = async (args: (id: string) => string[]) => {
+        const id = (await af(dir, ["create", "Same", "--ready", "--ac", "works", "--json"])).json().id as string;
+        await af(dir, ["claim", id], "claude:a");
+        await af(dir, ["note", id, "--handoff", "done"], "claude:a");
+        await af(dir, ["submit", id, "--skip-dod"], "claude:a");
+        await af(dir, ["ac", "verify", id, "AC-1", "--evidence", "ci"], "codex:r");
+        const res = await raw(args(id));
+        expect((await af(dir, ["show", id, "--json"])).json().status).toBe("done");
+        return { ...res, stdout: res.stdout.replaceAll(id, "<id>") };
+      };
+      const last = await approve((id) => ["approve", id, "-C", dir, "--actor", "codex:r"]);
+      const first = await approve((id) => ["-C", dir, "approve", id, "--actor", "codex:r"]);
+      expect(last.code).toBe(0);
+      expect(first).toEqual(last);
+    });
+
+    it("accepts every spelling, and --json and --actor too", async () => {
+      const dir = repo();
+      await af(dir, ["init"]);
+      const id = (await af(dir, ["create", "Spelled", "--json"])).json().id as string;
+      for (const lead of [["-C", dir], [`-C${dir}`], ["--cwd", dir], [`--cwd=${dir}`]]) {
+        const res = await raw([...lead, "--json", "--actor", "human:lead", "show", id]);
+        expect(res.code, lead.join(" ")).toBe(0);
+        expect(JSON.parse(res.stdout).id).toBe(id);
+      }
+      const made = await raw(["--actor", "human:lead", "-C", dir, "create", "By lead", "--json"]);
+      expect(JSON.parse(made.stdout).created_by).toBe("human:lead");
+    });
+
+    it("lets a value after the subcommand win", async () => {
+      const dir = repo();
+      await af(dir, ["init"]);
+      const id = (await af(dir, ["create", "Here", "--json"])).json().id as string;
+      const res = await raw(["-C", tempDir("af-other-"), "show", id, "--json", "-C", dir]);
+      expect(res.code).toBe(0);
+      expect(JSON.parse(res.stdout).id).toBe(id);
+    });
+
+    it("still answers help and version, and names the problem when a value or the command is wrong", async () => {
+      const dir = repo();
+      expect((await raw(["-C", dir, "help", "approve"])).stdout).toContain("agent-flow approve");
+      expect((await raw(["-C", dir, "--version"])).code).toBe(0);
+      expect((await raw(["-C", dir])).stdout).toContain("usage: agent-flow");
+      const noValue = await raw(["-C"]);
+      expect(noValue.code).toBe(1);
+      expect(noValue.stderr).toContain("-C needs a value");
+      const unknown = await raw(["-C", dir, "nope"]);
+      expect(unknown.code).toBe(1);
+      expect(unknown.stderr).toContain("unknown command: nope");
+    });
+  });
+
   it("parallel processes racing claim --next never double-claim", async () => {
     const dir = repo();
     await af(dir, ["init"]);
