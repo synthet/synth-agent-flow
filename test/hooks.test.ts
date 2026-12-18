@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -85,6 +85,96 @@ describe("hooks", () => {
     expect(await run("git push --force-with-lease origin af/af-12345-x")).toEqual({});
     const other = await hook("pre-tool", { cwd: dir, tool_name: "Edit", tool_input: { file_path: "x" } });
     expect(other.stdout).toBe("{}");
+  });
+
+  // The commands below are only strings handed to the guard; nothing here runs them.
+  describe("pre-tool rm -r guard and docker exec", () => {
+    let dir: string;
+    beforeAll(() => {
+      dir = repo().dir;
+    });
+    const reason = async (command: string): Promise<string | null> => {
+      const out = JSON.parse((await hook("pre-tool", { cwd: dir, session_id: SID, tool_name: "Bash", tool_input: { command } })).stdout);
+      if (!out.hookSpecificOutput) return null;
+      expect(out.hookSpecificOutput.permissionDecision).toBe("deny");
+      return out.hookSpecificOutput.permissionDecisionReason;
+    };
+
+    it.each([
+      "docker exec c rm -r /tmp/x",
+      "docker exec c rm -rf /tmp/x /var/y",
+      "docker exec -it -u root -w /srv -e A=b my_app-1.web rm -rf /tmp/x",
+      "docker exec --interactive --tty --detach --privileged --user=root --workdir /srv --env A=b c rm -r /tmp/x",
+      "cd sub && docker exec c rm -r /tmp/x",
+      "docker exec c rm -r /tmp/x && docker exec c ls /tmp",
+      "docker exec c rm -r /tmp/x; docker exec d rm -r /var/y\ndocker exec e rm -r /srv/z",
+    ])("leaves a path inside the container alone: %j", async (command) => {
+      expect(await reason(command)).toBeNull();
+    });
+
+    it.each([
+      // a host rm, alone or chained after a docker exec
+      "rm -r /etc/x",
+      "docker exec c true && rm -r /etc/x",
+      "docker exec c true || rm -r /etc/x",
+      "docker exec c true; rm -r /etc/x",
+      "docker exec c true | rm -r /etc/x",
+      "docker exec c true & rm -r /etc/x",
+      "docker exec c true\nrm -r /etc/x",
+      "docker exec c rm -r /tmp/x && rm -r /etc/x",
+      "docker exec c rm -r /tmp/x || rm -r ../other",
+      "docker exec c rm -r /tmp/x; rm -r /etc/x",
+      "docker exec c rm -r /tmp/x | rm -r /etc/x",
+      "docker exec c rm -r /tmp/x |& rm -r /etc/x",
+      "docker exec c rm -r /tmp/x & rm -r /etc/x",
+      "docker exec c rm -r /tmp/x\nrm -r /etc/x",
+      "docker exec c rm -r /tmp/x\r\nrm -r /etc/x",
+      "rm -r /etc/x && docker exec c rm -r /tmp/x",
+      "docker exec c\nrm -r /etc/x",
+      "docker exec -u\nrm -r /etc/x",
+      // host forms the path check cannot read must not slip through behind a recognised docker exec
+      "docker exec c rm -r /tmp/x && rm -r build /etc/x",
+      "docker exec c rm -r /tmp/x && rm -r -f /etc/x",
+      "docker exec c rm -r /tmp/x; rm --recursive /etc/x",
+      "docker exec c rm -r /tmp/x && rm -Rf /etc/x",
+      'docker exec c rm -r /tmp/x && rm -r "/etc/x"',
+      "docker exec c rm -r /tmp/x && rm -rf node_modules",
+      // substitution runs on the host
+      "docker exec c rm -r $(rm -r /etc/x)",
+      "docker exec c rm -r `rm -r /etc/x`",
+      "docker exec c rm -r /tmp/$(rm -r /etc/x)",
+      "docker exec c rm -r <(rm -r /etc/x)",
+      "docker exec $(rm -r /etc/x) rm -r /tmp/x",
+      "docker exec -e A=$(rm -r /etc/x) c rm -r /tmp/x",
+      // not certainly "docker exec [known options] <container> rm"
+      'docker exec c sh -c "rm -r /tmp/x"',
+      "docker exec c rm -r /tmp/x > log",
+      "docker exec c rm -r /tmp/x 2>&1",
+      "docker exec c \\\nrm -r /tmp/x",
+      "docker exec --unknown c rm -r /tmp/x",
+      "docker exec -u rm -r /etc/x",
+      "docker exec --user rm -r /etc/x",
+      "docker -H h exec c rm -r /tmp/x",
+      "docker compose exec c rm -r /tmp/x",
+      "docker run c rm -r /tmp/x",
+      "podman exec c rm -r /tmp/x",
+      "sudo docker exec c rm -r /tmp/x",
+      "X=1 docker exec c rm -r /tmp/x",
+      "echo docker exec c rm -r /tmp/x",
+      "ssh h rm -r /tmp/x",
+      // every rm is checked, not only the first
+      "rm -rf node_modules && rm -rf /etc/x",
+      'rm -rf node_modules && docker exec c sh -c "rm -r /tmp/x"',
+    ])("still refuses: %j", async (command) => {
+      expect(await reason(command)).toContain("rm -r outside the worktree");
+    });
+
+    it("keeps refusing / and home, inside a container too, and allows paths in the worktree", async () => {
+      expect(await reason("docker exec c rm -rf /")).toContain("recursive delete of / or home");
+      expect(await reason("docker exec c true && rm -r /")).toContain("recursive delete of / or home");
+      expect(await reason("rm -rf node_modules && rm -rf build/out")).toBeNull();
+      expect(await reason("docker exec c true && rm -rf node_modules")).toBeNull();
+    });
   });
 
   it("pre-tool resolves symlinks before the rm -r worktree check (macOS /var → /private/var)", async () => {
