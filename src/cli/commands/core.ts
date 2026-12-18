@@ -426,7 +426,9 @@ register(
       else if (sub === "rm" || sub === "remove") store.removeDep(id, on, kind, ctx.actor);
       else throw new FlowError("INVALID_ARGUMENT", "usage: dep add|rm <id> <depends-on>");
       const t = store.get(id);
-      ctx.print(t, () => `${sub === "add" ? "added" : "removed"} ${id} ${kind} ${on}`);
+      // The edge reads "id depends on on", so "id blocks on" would state it backwards.
+      const words: Record<DepKind, string> = { blocks: "is blocked by", parent: "has parent", "discovered-from": "was discovered from" };
+      ctx.print(t, () => `${sub === "add" ? "added" : "removed"}: ${id} ${words[kind] ?? kind} ${on}`);
     },
   },
   {
