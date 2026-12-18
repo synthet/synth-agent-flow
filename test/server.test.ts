@@ -53,6 +53,8 @@ describe("http server", () => {
     expect(String(page.json)).not.toContain("__FLOW_TOKEN__");
     expect(String(page.json)).toContain("<title>Agent Flow</title>");
     expect(String(page.json)).toContain('<span class="brand-name">Agent Flow</span>');
+    expect(String(page.json)).toContain('<img class="brand-mark" src="/favicon.svg"');
+    expect((await call("GET", "/favicon.svg", undefined, false)).status).toBe(200);
     expect((await call("GET", "/app.js", undefined, false)).status).toBe(200);
   });
 
