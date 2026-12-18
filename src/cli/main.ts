@@ -18,6 +18,25 @@ const GLOBAL: Options = {
   help: { type: "boolean", short: "h" },
 };
 
+/**
+ * Split off the global options written before the subcommand (`agent-flow -C dir show x`), as git accepts them.
+ * The caller parses them ahead of the subcommand's own arguments, so a value given after the subcommand wins.
+ */
+function splitLeadingGlobals(argv: string[]): { lead: string[]; rest: string[]; missing?: string } {
+  let i = 0;
+  while (i < argv.length) {
+    const arg = argv[i];
+    if (arg === "--json") i += 1;
+    else if (arg === "-C" || arg === "--cwd" || arg === "--actor") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("-")) return { lead: [], rest: argv, missing: arg };
+      i += 2;
+    } else if (/^(-C.|--cwd=|--actor=)/.test(arg)) i += 1;
+    else break;
+  }
+  return { lead: argv.slice(0, i), rest: argv.slice(i) };
+}
+
 export function version(): string {
   try {
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -40,6 +59,7 @@ function helpText(): string {
     `agent-flow ${version()} — agent-oriented project management`,
     "",
     "usage: agent-flow <command> [args] [--json] [--actor id] [-C dir]",
+    "       --json, --actor and -C also work before <command>",
     "",
     ...sections.flatMap(([g, lines]) => [`${g}:`, ...lines.sort(), ""]),
     "Run `agent-flow help <command>` for options. Exit codes: 0 ok · 1 error · 2 conflict/blocked/gate failed.",
@@ -62,7 +82,12 @@ async function readAllStdin(): Promise<string> {
 export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   const out = io.stdout ?? ((s: string) => process.stdout.write(s.endsWith("\n") ? s : `${s}\n`));
   const err = io.stderr ?? ((s: string) => process.stderr.write(s.endsWith("\n") ? s : `${s}\n`));
-  const [name, ...rest] = argv;
+  const { lead, rest: command, missing } = splitLeadingGlobals(argv);
+  if (missing) {
+    err(`error: ${missing} needs a value\nusage: agent-flow <command> [args] [--json] [--actor id] [-C dir]`);
+    return 1;
+  }
+  const [name, ...rest] = command;
   if (!name || name === "help" || name === "--help" || name === "-h") {
     const target = rest[0] && lookup(rest[0]);
     if (target) {
@@ -80,10 +105,11 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
     err(`unknown command: ${name}\n\n${helpText()}`);
     return 1;
   }
-  let json = rest.includes("--json");
+  const args = [...lead, ...rest];
+  let json = args.includes("--json");
   let ws: Workspace | null = null;
   try {
-    const parsed = parseArgs({ args: rest, options: { ...GLOBAL, ...(def.options ?? {}) }, allowPositionals: true, strict: true });
+    const parsed = parseArgs({ args, options: { ...GLOBAL, ...(def.options ?? {}) }, allowPositionals: true, strict: true });
     const values = parsed.values as CommandCtx["values"];
     if (values.help) {
       return main(["help", def.name], io);

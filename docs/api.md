@@ -10,7 +10,7 @@ Codes are `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_TRANSITION`, `CLAIM_CONFLICT
 
 ## CLI
 
-`agent-flow <command> [--json] [--actor id] [-C dir]`. Exit codes: `0` ok · `1` error · `2` conflict, blocked or gate failed. Run `agent-flow help <command>` to see every flag.
+`agent-flow <command> [--json] [--actor id] [-C dir]`. The three global options also work before the command (`agent-flow -C dir show <id>`); a value after it wins. Exit codes: `0` ok · `1` error · `2` conflict, blocked or gate failed. Run `agent-flow help <command>` to see every flag.
 
 | Group | Commands |
 |---|---|
