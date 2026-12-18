@@ -179,8 +179,8 @@ function preTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookR
       return deny(`WIP limit: you already hold ${mine.map((t) => t.id).join(", ")}. Submit or release it before claiming more.`);
     }
   }
-  const rm = /\brm\s+-[a-z]*r[a-z]*\s+([^\s;&|]+)/.exec(command);
-  if (rm) {
+  if (onlyRemovesInContainers(command)) return SILENT;
+  for (const rm of command.matchAll(RM_R_RE)) {
     // Compare canonical paths: git reports the worktree top as a realpath (macOS /var → /private/var,
     // or any symlinked checkout), so the target must be resolved the same way before the prefix check.
     const top = canonicalPath(worktreeTop(cwd) ?? cwd);
@@ -188,6 +188,39 @@ function preTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookR
     if (!target.startsWith(top + path.sep) && target !== top) return deny(`rm -r outside the worktree (${target})`);
   }
   return SILENT;
+}
+
+/** Every "rm -r <path>" in a command. A lookahead, so that the outer match of "rm -r $(rm -r /x)" does not swallow the inner one. */
+const RM_R_RE = /(?=\brm\s+-[a-z]*r[a-z]*\s+([^\s;&|]+))/g;
+
+/** Plain words and the separators && || ; | and newline. Quotes, $, backticks, redirects, globs, backslashes and the like are not parsed here. */
+const PLAIN_COMMAND_RE = /^[\w .\/:=@%+,\-\t\n;&|]*$/;
+const DOCKER_EXEC_FLAG_RE = /^(-[itd]+|--interactive|--tty|--detach|--privileged|--(user|workdir|env)=.+)$/;
+const DOCKER_EXEC_VALUE_OPTIONS = new Set(["-u", "--user", "-w", "--workdir", "-e", "--env"]);
+
+/**
+ * True only when every rm in the command certainly runs inside a container ("docker exec [options] <container> rm …"),
+ * where its paths are not host paths. Anything not recognised is false, and the host check then reads the whole command:
+ * it cannot read every form of rm, so an rm left outside docker exec must not profit from the one that was recognised.
+ */
+function onlyRemovesInContainers(command: string): boolean {
+  if (!PLAIN_COMMAND_RE.test(command)) return false;
+  const segments = command.split(/&&|\|\||[;|\n]/);
+  if (segments.some((s) => s.includes("&"))) return false; // a background "&" or "|&"
+  const rest = segments.filter((s) => !isDockerExecRm(s));
+  return rest.length < segments.length && !rest.some((s) => /\brm\b/i.test(s));
+}
+
+function isDockerExecRm(segment: string): boolean {
+  const words = segment.trim().split(/[ \t]+/);
+  if (words[0] !== "docker" || words[1] !== "exec") return false;
+  let i = 2;
+  for (; words[i]?.startsWith("-"); i++) {
+    if (DOCKER_EXEC_FLAG_RE.test(words[i])) continue;
+    if (!DOCKER_EXEC_VALUE_OPTIONS.has(words[i]) || !words[i + 1] || words[i + 1].startsWith("-")) return false;
+    i++;
+  }
+  return /^[A-Za-z0-9][\w.-]*$/.test(words[i] ?? "") && words[i + 1] === "rm";
 }
 
 /** realpath of the nearest existing ancestor, with the not-yet-existing remainder re-appended. */
