@@ -81,28 +81,6 @@ describe("cli", () => {
     expect(bad.stderr).toContain("usage:");
   });
 
-  it("dep add and rm name the ticket that depends on the other one", async () => {
-    const dir = repo();
-    await af(dir, ["init"]);
-    const make = async (title: string) => (await af(dir, ["create", title, "--json"])).json().id as string;
-    const a = await make("A");
-    const b = await make("B");
-    for (const [kind, words] of [
-      ["blocks", "is blocked by"],
-      ["parent", "has parent"],
-      ["discovered-from", "was discovered from"],
-    ]) {
-      expect((await af(dir, ["dep", "add", a, b, "--kind", kind])).stdout.trim()).toBe(`added: ${a} ${words} ${b}`);
-      expect((await af(dir, ["dep", "rm", a, b, "--kind", kind])).stdout.trim()).toBe(`removed: ${a} ${words} ${b}`);
-    }
-    // The message agrees with the stored edge, and --json still prints the ticket itself.
-    expect((await af(dir, ["dep", "add", a, b])).stdout.trim()).toBe(`added: ${a} is blocked by ${b}`);
-    expect((await af(dir, ["show", a, "--json"])).json().blocked_by).toEqual([b]);
-    const json = (await af(dir, ["dep", "rm", a, b, "--json"])).json();
-    expect(json.id).toBe(a);
-    expect(json.blocked_by).toEqual([]);
-  });
-
   it("parallel processes racing claim --next never double-claim", async () => {
     const dir = repo();
     await af(dir, ["init"]);
@@ -137,6 +115,28 @@ describe("cli", () => {
     const r = (await af(dir, ["import-tasks", path.join(fx, "tasks.md"), "--spec", path.join(fx, "spec.md"), "--json"])).json();
     expect(r.created).toHaveLength(4);
     expect(r.epic.title).toBe("Orders pagination");
+  });
+
+  it("dep add and rm name the ticket that depends on the other one", async () => {
+    const dir = repo();
+    await af(dir, ["init"]);
+    const make = async (title: string) => (await af(dir, ["create", title, "--json"])).json().id as string;
+    const a = await make("A");
+    const b = await make("B");
+    for (const [kind, words] of [
+      ["blocks", "is blocked by"],
+      ["parent", "has parent"],
+      ["discovered-from", "was discovered from"],
+    ]) {
+      expect((await af(dir, ["dep", "add", a, b, "--kind", kind])).stdout.trim()).toBe(`added: ${a} ${words} ${b}`);
+      expect((await af(dir, ["dep", "rm", a, b, "--kind", kind])).stdout.trim()).toBe(`removed: ${a} ${words} ${b}`);
+    }
+    // The message agrees with the stored edge, and --json still prints the ticket itself.
+    expect((await af(dir, ["dep", "add", a, b])).stdout.trim()).toBe(`added: ${a} is blocked by ${b}`);
+    expect((await af(dir, ["show", a, "--json"])).json().blocked_by).toEqual([b]);
+    const json = (await af(dir, ["dep", "rm", a, b, "--json"])).json();
+    expect(json.id).toBe(a);
+    expect(json.blocked_by).toEqual([]);
   });
 
   it("wiki status and wiki export --done --no-ingest write a source per finished ticket", async () => {
