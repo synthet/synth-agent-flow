@@ -51,7 +51,24 @@ export interface ImportTakeover {
   /** True: the local ticket is not in the snapshot and was replaced. False: it was kept, without the key. */
   removed: boolean;
   /** Links from and to a removed ticket, which went with it. */
-  links: Array<{ from: string; to: string; kind: DepKind }>;
+  links: ImportLink[];
+}
+/** `from` depends on `to`. */
+export interface ImportLink {
+  from: string;
+  to: string;
+  kind: DepKind;
+}
+export interface ImportResult {
+  inserted: number;
+  updated: number;
+  skipped: number;
+  conflicts: ImportConflict[];
+  takeovers: ImportTakeover[];
+  /** Every link still waiting for a ticket this tracker does not have, from this import or an earlier one. */
+  pending_links: ImportLink[];
+  /** Links an earlier import left pending, whose ticket is here now. */
+  restored_links: ImportLink[];
 }
 
 /**
@@ -140,7 +157,10 @@ function checkRecord(r: Record<string, unknown>): void {
     checkId(`${id}: criterion id`, String(a.ac_id));
     oneOf("verdict", a.verdict ?? "Unknown", VERDICTS);
   }
-  for (const d of (r.deps as Array<Record<string, unknown>>) ?? []) oneOf("dependency kind", d.kind, ["blocks", "parent", "discovered-from"]);
+  for (const d of (r.deps as Array<Record<string, unknown>>) ?? []) {
+    checkId(`${id}: dependency id`, String(d.id));
+    oneOf("dependency kind", d.kind, ["blocks", "parent", "discovered-from"]);
+  }
   for (const c of (r.comments as Array<Record<string, unknown>>) ?? []) oneOf("note kind", c.kind, COMMENT_KINDS);
 }
 
@@ -292,6 +312,9 @@ export class FlowStore {
          WHERE d.ticket_id IN (${marks})`,
       )
       .all(...ids) as Array<{ ticket_id: string; depends_on: string; kind: string; status: string }>;
+    const pending = this.db
+      .prepare(`SELECT ticket_id, depends_on FROM pending_deps WHERE ticket_id IN (${marks}) AND kind = 'blocks' ORDER BY depends_on`)
+      .all(...ids) as Array<{ ticket_id: string; depends_on: string }>;
     const acs = this.db
       .prepare(
         `SELECT ticket_id, COUNT(*) AS total, SUM(verdict = 'Verified') AS verified, SUM(verdict = 'Waived') AS waived FROM acceptance_criteria
@@ -332,9 +355,10 @@ export class FlowStore {
         closed_at: iso(r.closed_at),
         version: Number(r.version ?? 1),
         parent: mine.find((d) => d.kind === "parent")?.depends_on ?? null,
-        blocked_by: mine
-          .filter((d) => d.kind === "blocks" && !CLOSED.includes(d.status as Status))
-          .map((d) => d.depends_on),
+        // A blocker that is not here yet counts as open: its status is unknown.
+        blocked_by: [...mine.filter((d) => d.kind === "blocks" && !CLOSED.includes(d.status as Status)), ...pending.filter((d) => d.ticket_id === id)].map(
+          (d) => d.depends_on,
+        ),
         ac_total: Number(ac?.total ?? 0),
         ac_verified: Number(ac?.verified ?? 0),
       };
@@ -396,6 +420,9 @@ export class FlowStore {
     const depends_on = ref(
       "SELECT t.id, d.kind, t.title, t.status FROM deps d JOIN tickets t ON t.id = d.depends_on WHERE d.ticket_id = ? AND d.kind != 'parent'",
     );
+    const pending_deps = (
+      this.db.prepare("SELECT depends_on, kind FROM pending_deps WHERE ticket_id = ? ORDER BY depends_on, kind").all(id) as Array<{ depends_on: string; kind: DepKind }>
+    ).map((r) => ({ id: r.depends_on, kind: r.kind }));
     const dependents = ref(
       "SELECT t.id, d.kind, t.title, t.status FROM deps d JOIN tickets t ON t.id = d.ticket_id WHERE d.depends_on = ? AND d.kind != 'parent'",
     );
@@ -407,7 +434,7 @@ export class FlowStore {
     const comments = this.comments(id).map((c) => (decided.has(c.id) ? { ...c, owner_decision: true } : c));
     const sessions = this.sessions(id);
     const events = this.events({ ticketId: id, limit: opts.events ?? 100, order: "desc" }).reverse();
-    return { ...ticket, acceptance, depends_on, dependents, children, comments, sessions, events };
+    return { ...ticket, acceptance, depends_on, pending_deps, dependents, children, comments, sessions, events };
   }
 
   comments(id: string): Comment[] {
@@ -481,7 +508,7 @@ export class FlowStore {
     return this.hydrate(this.db.prepare(sql).all(...args) as Row[]);
   }
 
-  /** The ready queue: `ready`, not an epic, every `blocks` dependency closed, no live lease. */
+  /** The ready queue: `ready`, not an epic, every `blocks` dependency here and closed, no live lease. */
   ready(filter: ReadyFilter = {}): Ticket[] {
     const now = this.now();
     const where = [
@@ -490,6 +517,7 @@ export class FlowStore {
       "(t.owner IS NULL OR t.lease_until IS NULL OR t.lease_until < ?)",
       `NOT EXISTS (SELECT 1 FROM deps d JOIN tickets b ON b.id = d.depends_on
         WHERE d.ticket_id = t.id AND d.kind = 'blocks' AND b.status NOT IN ('done','cancelled'))`,
+      "NOT EXISTS (SELECT 1 FROM pending_deps p WHERE p.ticket_id = t.id AND p.kind = 'blocks')",
     ];
     const args: SQLInputValue[] = [now];
     if (filter.label) {
@@ -721,7 +749,9 @@ export class FlowStore {
       if (kind !== "discovered-from" && this.reaches(dependsOn, id, kind)) {
         throw new FlowError("CYCLE", `${id} → ${dependsOn} would create a ${kind} cycle`);
       }
-      if (kind === "parent") this.db.prepare("DELETE FROM deps WHERE ticket_id = ? AND kind = 'parent'").run(id);
+      if (kind === "parent") {
+        for (const table of ["deps", "pending_deps"]) this.db.prepare(`DELETE FROM ${table} WHERE ticket_id = ? AND kind = 'parent'`).run(id);
+      }
       const res = this.db
         .prepare("INSERT OR IGNORE INTO deps (ticket_id, depends_on, kind, created_at) VALUES (?,?,?,?)")
         .run(id, dependsOn, kind, this.now());
@@ -734,8 +764,11 @@ export class FlowStore {
 
   removeDep(id: string, dependsOn: string, kind: DepKind, actor: string): void {
     this.tx(() => {
-      const res = this.db.prepare("DELETE FROM deps WHERE ticket_id = ? AND depends_on = ? AND kind = ?").run(id, dependsOn, kind);
-      if (res.changes === 1) {
+      let removed = 0;
+      for (const table of ["deps", "pending_deps"]) {
+        removed += Number(this.db.prepare(`DELETE FROM ${table} WHERE ticket_id = ? AND depends_on = ? AND kind = ?`).run(id, dependsOn, kind).changes);
+      }
+      if (removed) {
         this.touch(id);
         this.emit("dep.removed", actor, id, { depends_on: dependsOn, kind });
       }
@@ -861,8 +894,16 @@ export class FlowStore {
             `${target} is ${t.status}${t.owner ? ` (owner ${t.owner})` : ""}, not ready`, { details: { owner: t.owner } });
         }
         if (t.blocked_by.length) {
-          throw new FlowError("BLOCKED_BY_DEPENDENCY", `${target} is blocked by ${t.blocked_by.join(", ")}`, {
+          const missing = t.blocked_by.filter((b) => !this.exists(b));
+          const why = missing.length ? ` (not in this tracker yet: ${missing.join(", ")})` : "";
+          throw new FlowError("BLOCKED_BY_DEPENDENCY", `${target} is blocked by ${t.blocked_by.join(", ")}${why}`, {
             details: { blocked_by: t.blocked_by },
+            nextSteps: missing.length
+              ? [
+                  `agent-flow import <file>  # a tickets.jsonl that has ${missing.join(", ")}`,
+                  ...missing.map((b) => `agent-flow dep rm ${target} ${b}  # only if ${target} does not need it`),
+                ]
+              : [],
           });
         }
         if (t.type === "epic") throw new FlowError("INVALID_ARGUMENT", "epics are not claimable; claim a child ticket");
@@ -1447,11 +1488,11 @@ export class FlowStore {
     const ids = (this.db.prepare("SELECT id FROM tickets ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
     const lines = ids.map((id) => {
       const d = this.detail(id, { events: 0 });
-      const deps = (this.db.prepare("SELECT depends_on, kind FROM deps WHERE ticket_id = ? ORDER BY depends_on, kind").all(id) as Array<{
-        depends_on: string;
-        kind: string;
-      }>).map((r) => ({ id: r.depends_on, kind: r.kind }));
-      const { events: _e, sessions: _s, depends_on: _d, dependents: _x, children: _c, blocked_by: _b, ac_total: _t, ac_verified: _v, parent: _p, ...rest } = d;
+      // Pending links too: an export without them would spread the loss to every other PC at the same version.
+      const deps = (this.db
+        .prepare("SELECT depends_on, kind FROM deps WHERE ticket_id = ? UNION SELECT depends_on, kind FROM pending_deps WHERE ticket_id = ? ORDER BY depends_on, kind")
+        .all(id, id) as Array<{ depends_on: string; kind: string }>).map((r) => ({ id: r.depends_on, kind: r.kind }));
+      const { events: _e, sessions: _s, depends_on: _d, pending_deps: _pd, dependents: _x, children: _c, blocked_by: _b, ac_total: _t, ac_verified: _v, parent: _p, ...rest } = d;
       return canonical({
         ...rest,
         title: scrubMachinePaths(rest.title),
@@ -1502,12 +1543,12 @@ export class FlowStore {
    * lower version; an open row with a higher version (maybe a reopen here) is kept and the close is listed in
    * `conflicts`. An `external_key` belongs to one ticket: when an imported ticket takes it from a local one, a local
    * ticket that is also in the snapshot only gives up the key, and one that is not is removed with its links. Both are
-   * listed in `takeovers`, unless the ticket's own record then sets its new key (two tickets that swap keys). Returns counts.
+   * listed in `takeovers`, unless the ticket's own record then sets its new key (two tickets that swap keys).
+   * A link to a ticket that is neither here nor in the snapshot is kept in `pending_deps` and listed in `pending_links`; the
+   * import that brings that ticket restores it, also when the linking ticket's own row is skipped or missing then.
+   * Returns counts and those lists.
    */
-  importSnapshot(
-    text: string,
-    actor: string,
-  ): { inserted: number; updated: number; skipped: number; conflicts: ImportConflict[]; takeovers: ImportTakeover[] } {
+  importSnapshot(text: string, actor: string): ImportResult {
     const records = text
       .split("\n")
       .filter((l) => l.trim())
@@ -1520,7 +1561,7 @@ export class FlowStore {
     const inSnapshot = new Set(records.map((r) => String(r.id)));
     const takeovers = new Map<string, ImportTakeover>();
     return this.tx(() => {
-      const pendingDeps: Array<[string, string, string]> = [];
+      const written = new Set<string>();
       for (const r of records) {
         const id = String(r.id);
         const updatedAt = Date.parse(String(r.updated_at));
@@ -1593,8 +1634,11 @@ export class FlowStore {
           const removed = !inSnapshot.has(holder.id);
           const links = removed
             ? (this.db
-                .prepare('SELECT ticket_id AS "from", depends_on AS "to", kind FROM deps WHERE ticket_id = ? OR depends_on = ? ORDER BY ticket_id, depends_on, kind')
-                .all(holder.id, holder.id) as unknown as ImportTakeover["links"]).map((l) => ({ ...l }))
+                .prepare(
+                  `SELECT ticket_id AS "from", depends_on AS "to", kind FROM deps WHERE ticket_id = ? OR depends_on = ?
+                   UNION SELECT ticket_id, depends_on, kind FROM pending_deps WHERE ticket_id = ? ORDER BY 1, 2, 3`,
+                )
+                .all(holder.id, holder.id, holder.id) as unknown as ImportLink[]).map((l) => ({ ...l }))
             : [];
           if (removed) this.db.prepare("DELETE FROM tickets WHERE id = ?").run(holder.id);
           else this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
@@ -1621,22 +1665,47 @@ export class FlowStore {
             .prepare("INSERT INTO comments (ticket_id, kind, actor, body, created_at) VALUES (?,?,?,?,?)")
             .run(id, String(c.kind), String(c.actor), String(c.body), Date.parse(String(c.created_at)) || this.now());
         }
-        this.db.prepare("DELETE FROM deps WHERE ticket_id = ?").run(id);
-        for (const d of (r.deps as Array<{ id: string; kind: string }>) ?? []) pendingDeps.push([id, d.id, d.kind]);
+        // Every link starts as pending; the ones whose ticket is here move to `deps` once all rows are in.
+        for (const table of ["deps", "pending_deps"]) this.db.prepare(`DELETE FROM ${table} WHERE ticket_id = ?`).run(id);
+        for (const d of (r.deps as Array<{ id: string; kind: string }>) ?? []) {
+          this.db.prepare("INSERT OR IGNORE INTO pending_deps (ticket_id, depends_on, kind, created_at) VALUES (?,?,?,?)").run(id, d.id, d.kind, this.now());
+        }
+        written.add(id);
         if (current) updated++;
         else inserted++;
       }
-      for (const [id, on, kind] of pendingDeps) {
-        if (this.exists(on)) {
-          this.db.prepare("INSERT OR IGNORE INTO deps (ticket_id, depends_on, kind, created_at) VALUES (?,?,?,?)").run(id, on, kind, this.now());
-        }
-      }
+      const { pending_links, resolved } = this.resolvePendingDeps();
+      // A link that came with its own ticket in this import was never lost, so only older ones count as restored.
+      const restored_links = resolved.filter((l) => !written.has(l.from));
       const taken = [...takeovers.values()];
-      if (inserted || updated) {
-        this.emit("snapshot.imported", actor, null, { inserted, updated, skipped, ...(taken.length ? { takeovers: taken } : {}) });
+      if (inserted || updated || restored_links.length) {
+        this.emit("snapshot.imported", actor, null, {
+          inserted,
+          updated,
+          skipped,
+          ...(taken.length ? { takeovers: taken } : {}),
+          ...(pending_links.length ? { pending_links } : {}),
+          ...(restored_links.length ? { restored_links } : {}),
+        });
       }
-      return { inserted, updated, skipped, conflicts, takeovers: taken };
+      return { inserted, updated, skipped, conflicts, takeovers: taken, pending_links, restored_links };
     });
+  }
+
+  /**
+   * Move each pending link whose ticket is here now to `deps`. The linking ticket is not touched: its row already had the
+   * link, so a version bump would make this copy look newer than the one it came from.
+   */
+  private resolvePendingDeps(): { pending_links: ImportLink[]; resolved: ImportLink[] } {
+    const links = (
+      this.db.prepare('SELECT ticket_id AS "from", depends_on AS "to", kind FROM pending_deps ORDER BY ticket_id, depends_on, kind').all() as unknown as ImportLink[]
+    ).map((l) => ({ ...l }));
+    const resolved = links.filter((l) => this.exists(l.to));
+    for (const l of resolved) {
+      this.db.prepare("INSERT OR IGNORE INTO deps (ticket_id, depends_on, kind, created_at) VALUES (?,?,?,?)").run(l.from, l.to, l.kind, this.now());
+      this.db.prepare("DELETE FROM pending_deps WHERE ticket_id = ? AND depends_on = ? AND kind = ?").run(l.from, l.to, l.kind);
+    }
+    return { pending_links: links.filter((l) => !resolved.includes(l)), resolved };
   }
 
   /** Board grouped by status (cancelled omitted). */

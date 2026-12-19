@@ -124,6 +124,16 @@ const MIGRATIONS: string[] = [
     value TEXT NOT NULL
   );
   `,
+  // Links an import could not resolve: `depends_on` names a ticket this database does not have yet, so `deps` (a foreign key) cannot hold it.
+  `
+  CREATE TABLE pending_deps (
+    ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    depends_on TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (ticket_id, depends_on, kind)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

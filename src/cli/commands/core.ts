@@ -651,6 +651,8 @@ register(
               : `  kept ${t.id} without its external_key ${t.external_key}: ${t.by} holds it now`,
             ...t.links.map((l) => `    lost link: ${l.from} → ${l.to} (${l.kind})`),
           ]),
+          ...res.restored_links.map((l) => `  restored link: ${l.from} → ${l.to} (${l.kind})`),
+          ...res.pending_links.map((l) => `  pending link: ${l.from} → ${l.to} (${l.kind}): ${l.to} is not in this tracker yet; an import that has it restores the link`),
         ].join("\n"),
       );
     },

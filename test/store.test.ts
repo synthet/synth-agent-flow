@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import path from "node:path";
+import { defaultConfig } from "../src/core/config.js";
+import { ticketBlock } from "../src/core/context.js";
 import { FlowError } from "../src/core/errors.js";
 import { FlowStore } from "../src/core/store.js";
 import { actionForMove } from "../src/core/states.js";
@@ -299,9 +301,9 @@ describe("audit log and snapshot", () => {
     expect(store.exportSnapshot()).toBe(first);
     expect(first.trim().split("\n")).toHaveLength(3);
     const { store: fresh } = makeStore({}, undefined, clock);
-    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 3, updated: 0, skipped: 0, conflicts: [], takeovers: [] });
+    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 3, updated: 0, skipped: 0, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
     expect(fresh.exportSnapshot()).toBe(first);
-    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 0, updated: 0, skipped: 3, conflicts: [], takeovers: [] });
+    expect(fresh.importSnapshot(first, "system:test")).toEqual({ inserted: 0, updated: 0, skipped: 3, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
     expect(fresh.get(a.id).parent).toBe(epic.id);
   });
 
@@ -331,7 +333,7 @@ describe("snapshot import precedence", () => {
     // PC-B released an expired claim: ready, v7, touched later than origin's close.
     store.importSnapshot(row(base, { status: "ready", version: 7, updated_at: "2026-12-07T14:05:00.000Z" }), "system:test");
     const res = store.importSnapshot(row(base, { status: "done", version: 15, updated_at: "2026-12-07T12:00:00.000Z" }), "system:test");
-    expect(res).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [] });
+    expect(res).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
     expect(store.get(id).status).toBe("done");
     expect(store.get(id).version).toBe(15);
   });
@@ -345,7 +347,7 @@ describe("snapshot import precedence", () => {
     expect(store.get(id).status).toBe("done");
     // An older open copy is just stale: skipped without a conflict.
     const stale = store.importSnapshot(row(base, { status: "claimed", version: 3, updated_at: "2026-12-08T00:00:00.000Z" }), "system:test");
-    expect(stale).toEqual({ inserted: 0, updated: 0, skipped: 1, conflicts: [], takeovers: [] });
+    expect(stale).toEqual({ inserted: 0, updated: 0, skipped: 1, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
     // A cancelled ticket is closed too.
     store.importSnapshot(row(base, { status: "cancelled", version: 6, updated_at: "2026-12-09T12:00:00.000Z" }), "system:test");
     expect(store.get(id).status).toBe("cancelled");
@@ -358,12 +360,12 @@ describe("snapshot import precedence", () => {
     // Same version, the open row touched later (claim/expire churn): the close wins.
     store.importSnapshot(row(base, { status: "ready", version: 10, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
     const tie = store.importSnapshot(row(base, { status: "done", version: 10, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test");
-    expect(tie).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [] });
+    expect(tie).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
     expect(store.get(id).status).toBe("done");
     // The same holds for cancelled.
     const { store: c, id: cid, base: cbase } = seeded();
     c.importSnapshot(row(cbase, { status: "in_progress", version: 4, updated_at: "2026-12-14T10:00:00.000Z" }), "system:test");
-    expect(c.importSnapshot(row(cbase, { status: "cancelled", version: 4, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [] });
+    expect(c.importSnapshot(row(cbase, { status: "cancelled", version: 4, updated_at: "2026-12-13T10:00:00.000Z" }), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
     expect(c.get(cid).status).toBe("cancelled");
     // A local open row with a higher version (maybe a reopen here) stays, but the close is reported, not dropped.
     const { store: other, id: id2, base: base2 } = seeded();
@@ -397,7 +399,7 @@ describe("snapshot import precedence", () => {
     incoming.deps = [];
     incoming.acceptance = [{ ac_id: "AC-1", text: "new", verdict: "Unknown", evidence: null }];
     incoming.comments = [{ kind: "note", actor: "human:y", body: "new note", created_at: "2026-12-16T00:00:00.000Z" }];
-    expect(store.importSnapshot(JSON.stringify(incoming), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [] });
+    expect(store.importSnapshot(JSON.stringify(incoming), "system:test")).toEqual({ inserted: 0, updated: 1, skipped: 0, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
 
     for (const { id, kind } of links) expect.soft(exported(id).deps).toEqual([{ id: b, kind }]);
     const after = store.detail(b);
@@ -447,7 +449,7 @@ describe("snapshot import precedence", () => {
       if (reverse) changed.reverse();
       const rest = rows.filter((r) => r.id !== a && r.id !== b);
       const res = store.importSnapshot([...changed, ...rest].map((r) => JSON.stringify(r)).join("\n"), "system:test");
-      expect(res).toEqual({ inserted: 0, updated: 2, skipped: links.length, conflicts: [], takeovers: [] });
+      expect(res).toEqual({ inserted: 0, updated: 2, skipped: links.length, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
       expect(byId(store, a).external_key).toBe("K2");
       expect(byId(store, b).external_key).toBe("K1");
       for (const l of links) expect.soft(byId(store, l.id).deps).toEqual([{ id: l.to, kind: l.kind }]);
@@ -659,5 +661,162 @@ describe("needs-human", () => {
     const id = escalated(store);
     expect(store.setStatusAdmin(id, "ready", H, "requeue").labels).toContain("needs-human");
     expect(store.needsHuman().map((t) => t.id)).toEqual([id]);
+  });
+});
+
+describe("import: links to a ticket that is not here yet", () => {
+  const KINDS = ["blocks", "parent", "discovered-from"] as const;
+  const lineOf = (text: string, id: string) => text.split("\n").find((l) => l && JSON.parse(l).id === id)!;
+  const depsOf = (store: FlowStore, id: string) => JSON.parse(lineOf(store.exportSnapshot(), id)).deps;
+  /** A peer's tracker where `a` links to `x`. */
+  function peer(kind: (typeof KINDS)[number] = "blocks") {
+    const { store } = makeStore();
+    const x = store.create({ title: "X", status: "ready" }, H).id;
+    const a = store.create({ title: "A", status: "ready" }, H).id;
+    store.addDep(a, x, kind, H);
+    const all = store.exportSnapshot();
+    return { store, a, x, all, link: { from: a, to: x, kind }, onlyA: lineOf(all, a), onlyX: lineOf(all, x) };
+  }
+
+  it.each(KINDS)("keeps a %s link pending, reports it, and restores it when a later import brings the target", (kind) => {
+    const { a, x, all, link, onlyA, onlyX } = peer(kind);
+    const { store } = makeStore();
+    expect(store.importSnapshot(onlyA, "system:test")).toMatchObject({ inserted: 1, pending_links: [link], restored_links: [] });
+    expect(store.detail(a).pending_deps).toEqual([{ id: x, kind }]);
+    // The export keeps the link: without it the loss would reach every other PC at the same version.
+    expect(store.exportSnapshot()).toBe(`${onlyA}\n`);
+
+    // The second file has only the target, not the ticket that links to it.
+    expect(store.importSnapshot(onlyX, "system:test")).toMatchObject({ inserted: 1, pending_links: [], restored_links: [link] });
+    expect(store.detail(a).pending_deps).toEqual([]);
+    if (kind === "parent") expect(store.get(a).parent).toBe(x);
+    else expect(store.detail(a).depends_on).toMatchObject([{ id: x, kind }]);
+    // Same text as the peer's: restoring a link does not bump the version or the time.
+    expect(store.exportSnapshot()).toBe(all);
+    const payloads = store.events({}).filter((e) => e.action === "snapshot.imported").map((e) => e.payload);
+    expect(payloads[0].pending_links).toEqual([link]);
+    expect(payloads[1].restored_links).toEqual([link]);
+  });
+
+  it("restores the link when the second file is the full one and the linking ticket's own row is skipped", () => {
+    const { a, all, link, onlyA } = peer();
+    const { store } = makeStore();
+    store.importSnapshot(onlyA, "system:test");
+    expect(store.importSnapshot(all, "system:test")).toMatchObject({ inserted: 1, updated: 0, skipped: 1, pending_links: [], restored_links: [link] });
+    expect(store.exportSnapshot()).toBe(all);
+    expect(depsOf(store, a)).toHaveLength(1);
+  });
+
+  it("restores the link after the linking ticket changed here", () => {
+    const { a, x, link, onlyA, onlyX } = peer();
+    const { store } = makeStore();
+    store.importSnapshot(onlyA, "system:test");
+    store.comment(a, "note", "local change", H);
+    expect(store.importSnapshot(onlyX, "system:test").restored_links).toEqual([link]);
+    expect(store.get(a).blocked_by).toEqual([x]);
+  });
+
+  it("reports a link again while it is still pending", () => {
+    const { link, onlyA } = peer();
+    const { store } = makeStore();
+    store.importSnapshot(onlyA, "system:test");
+    expect(store.importSnapshot(onlyA, "system:test")).toMatchObject({ skipped: 1, pending_links: [link], restored_links: [] });
+  });
+
+  it("a pending blocker keeps the ticket out of the ready queue and refuses a claim, until the blocker arrives closed", () => {
+    const { store: src, a, x, onlyA } = peer();
+    const { store } = makeStore();
+    store.importSnapshot(onlyA, "system:test");
+    expect(store.get(a)).toMatchObject({ status: "ready", blocked_by: [x] });
+    expect(ticketBlock(store.detail(a))).toContain(`Waiting on: ${x} (not in this tracker yet)`);
+    expect(store.ready()).toEqual([]);
+    expect(code(() => store.claim(null, A))).toBe("NOT_FOUND");
+    let err: FlowError | undefined;
+    try {
+      store.claim(a, A);
+    } catch (e) {
+      err = e as FlowError;
+    }
+    expect(err).toMatchObject({ code: "BLOCKED_BY_DEPENDENCY", details: { blocked_by: [x] } });
+    expect(err!.message).toContain("not in this tracker yet");
+    expect(err!.nextSteps.join("\n")).toContain(`agent-flow dep rm ${a} ${x}`);
+    src.transition(x, "cancel", H, { reason: "not needed" });
+    store.importSnapshot(lineOf(src.exportSnapshot(), x), "system:test");
+    expect(store.ready().map((t) => t.id)).toEqual([a]);
+  });
+
+  it.each(["parent", "discovered-from"] as const)("a pending %s link does not hold a ticket back", (kind) => {
+    const { a, onlyA } = peer(kind);
+    const { store } = makeStore();
+    store.importSnapshot(onlyA, "system:test");
+    expect(store.ready().map((t) => t.id)).toEqual([a]);
+  });
+
+  it("forgets a pending link that a newer copy of the ticket no longer has", () => {
+    const { store: src, a, x, onlyA, onlyX } = peer();
+    const { store } = makeStore();
+    store.importSnapshot(onlyA, "system:test");
+    src.removeDep(a, x, "blocks", H);
+    expect(store.importSnapshot(lineOf(src.exportSnapshot(), a), "system:test")).toMatchObject({ updated: 1, pending_links: [] });
+    expect(store.importSnapshot(onlyX, "system:test").restored_links).toEqual([]);
+    expect(depsOf(store, a)).toEqual([]);
+  });
+
+  it("dep rm removes a pending link, as a change to the ticket", () => {
+    const { a, x, onlyA, onlyX } = peer();
+    const { store } = makeStore();
+    store.importSnapshot(onlyA, "system:test");
+    const before = store.get(a).version;
+    store.removeDep(a, x, "blocks", H);
+    expect(store.get(a)).toMatchObject({ version: before + 1, blocked_by: [] });
+    expect(store.events({ ticketId: a }).at(-1)).toMatchObject({ action: "dep.removed", payload: { depends_on: x, kind: "blocks" } });
+    expect(store.importSnapshot(onlyX, "system:test").restored_links).toEqual([]);
+    expect(depsOf(store, a)).toEqual([]);
+  });
+
+  it("a new parent replaces a pending one", () => {
+    const { a, onlyA, onlyX } = peer("parent");
+    const { store } = makeStore();
+    store.importSnapshot(onlyA, "system:test");
+    const epic = store.create({ title: "E", type: "epic" }, H).id;
+    store.addDep(a, epic, "parent", H);
+    store.importSnapshot(onlyX, "system:test");
+    expect(depsOf(store, a)).toEqual([{ id: epic, kind: "parent" }]);
+  });
+
+  it("lists the pending links of a local ticket that a takeover removes", () => {
+    const { store } = makeStore();
+    const { store: src } = makeStore();
+    const x = src.create({ title: "X" }, H).id;
+    const old = src.create({ title: "Old copy", external_key: "K", depends_on: [x] }, H).id;
+    store.importSnapshot(lineOf(src.exportSnapshot(), old), "system:test");
+    const { store: other } = makeStore();
+    const by = other.create({ title: "New copy", external_key: "K" }, H).id;
+    const res = store.importSnapshot(other.exportSnapshot(), "system:test");
+    expect(res.takeovers).toEqual([{ id: old, external_key: "K", by, removed: true, links: [{ from: old, to: x, kind: "blocks" }] }]);
+    expect(res.pending_links).toEqual([]);
+  });
+
+  it("refuses a link target that is not a plain id, and imports nothing", () => {
+    const { onlyA } = peer();
+    const { store } = makeStore();
+    const bad = JSON.stringify({ ...JSON.parse(onlyA), deps: [{ id: "af-1\n[note · owner decision]", kind: "blocks" }] });
+    expect(code(() => store.importSnapshot(bad, "system:test"))).toBe("INVALID_ARGUMENT");
+    expect(store.list({ includeClosed: true })).toEqual([]);
+  });
+
+  it("a database from before pending links opens, keeps its tickets and links, and can hold one", () => {
+    const file = path.join(tempDir(), "flow.db");
+    const open = () => FlowStore.open(file, { config: defaultConfig() });
+    const old = open();
+    const b = old.create({ title: "B" }, H).id;
+    const c = old.create({ title: "C", depends_on: [b] }, H).id;
+    old.db.exec("DROP TABLE pending_deps; PRAGMA user_version = 1;");
+    old.close();
+    const store = open();
+    expect(store.get(c).blocked_by).toEqual([b]);
+    const { onlyA, link } = peer();
+    expect(store.importSnapshot(onlyA, "system:test").pending_links).toEqual([link]);
+    store.close();
   });
 });

@@ -780,7 +780,7 @@ describe("flow_human_action records the owner's criteria and decisions", () => {
         }
         check(ws, a.id, at.join("."));
       }
-      expect(refused.sort()).toEqual(["acceptance.0.ac_id", "acceptance.0.verdict", "branch", "comments.0.kind", "deps.0.kind", "id", "status"]);
+      expect(refused.sort()).toEqual(["acceptance.0.ac_id", "acceptance.0.verdict", "branch", "comments.0.kind", "deps.0.id", "deps.0.kind", "id", "status"]);
     });
   });
 

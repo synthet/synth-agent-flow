@@ -35,7 +35,7 @@ export interface Ticket {
   version: number;
   /** Epic / parent ticket id, if any. */
   parent: string | null;
-  /** Open `blocks` dependencies (ids of tickets not yet done/cancelled). */
+  /** Open `blocks` dependencies (ids of tickets not yet done/cancelled), including ones an import has not brought here yet. */
   blocked_by: string[];
   /** Acceptance-criteria tally. */
   ac_total: number;
@@ -100,6 +100,8 @@ export interface FlowEvent {
 export interface TicketDetail extends Ticket {
   acceptance: AcceptanceCriterion[];
   depends_on: DepRef[];
+  /** Links from this ticket to tickets this tracker does not have yet; an import that brings one restores its link. */
+  pending_deps: Array<{ id: string; kind: DepKind }>;
   dependents: DepRef[];
   children: DepRef[];
   comments: Comment[];

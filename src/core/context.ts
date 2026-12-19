@@ -60,8 +60,11 @@ export function ticketBlock(t: TicketDetail): string[] {
     out.push("", "### Acceptance criteria (Done when)");
     for (const a of t.acceptance) out.push(`- [${a.verdict === "Verified" ? "x" : a.verdict === "Failed" ? "!" : a.waived_by ? "~" : " "}] ${inline(a.ac_id)}: ${inline(a.text)}${a.evidence ? ` — evidence: ${inline(a.evidence)}` : ""}`);
   }
-  const open = t.depends_on.filter((d) => d.kind === "blocks" && d.status !== "done" && d.status !== "cancelled");
-  if (open.length) out.push("", `Waiting on: ${open.map((d) => `${d.id} (${d.status})`).join(", ")}`);
+  const open = [
+    ...t.depends_on.filter((d) => d.kind === "blocks" && d.status !== "done" && d.status !== "cancelled").map((d) => `${d.id} (${d.status})`),
+    ...t.pending_deps.filter((d) => d.kind === "blocks").map((d) => `${d.id} (not in this tracker yet)`),
+  ];
+  if (open.length) out.push("", `Waiting on: ${open.join(", ")}`);
   const handoff = [...t.comments].reverse().find((c) => c.kind === "handoff");
   if (handoff) out.push("", `### Last handoff (${handoff.actor}, ${handoff.created_at})`, handoff.body);
   const review = [...t.comments].reverse().find((c) => c.kind === "review");

@@ -76,7 +76,8 @@ export function ticketDetail(t: TicketDetail): string {
     for (const a of t.acceptance) out.push(`${criterionRow(a)}${a.evidence ? dim(` — ${inline(a.evidence)}`) : ""}`);
   }
   const ref = (arrow: string, d: TicketDetail["depends_on"][number]) => `  ${arrow} ${token(d.kind)} ${token(d.id)} (${token(d.status)}) ${inline(d.title)}`;
-  const deps = [...t.depends_on.map((d) => ref("→", d)), ...t.dependents.map((d) => ref("←", d))];
+  const pending = t.pending_deps.map((d) => `  → ${token(d.kind)} ${token(d.id)} (not in this tracker yet)`);
+  const deps = [...t.depends_on.map((d) => ref("→", d)), ...pending, ...t.dependents.map((d) => ref("←", d))];
   if (deps.length) out.push("", bold("Dependencies"), ...deps);
   if (t.children.length) out.push("", bold("Children"), ...t.children.map((d) => `  ${token(d.id)} (${token(d.status)}) ${inline(d.title)}`));
   if (t.comments.length) {
