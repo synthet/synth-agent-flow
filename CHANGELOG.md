@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - The pre-tool hook no longer refuses `docker exec <container> rm -r <path>` as outside the worktree: the path is in the container. This applies only when every `rm` in the command is in a plain `docker exec [-i -t -d --privileged -u -w -e] <container> rm …`. Quotes, substitution, redirects, other options and any host `rm` beside it keep the check. A container path on a bind mount is not detected. The check now reads every `rm -r` in a command, not only the first, so `rm -rf node_modules && rm -rf /etc/x` is refused.
 - The dashboard header shows the Agent Flow app icon (`/favicon.svg`, the ticket and arrow mark) instead of the old three-bar glyph drawn inline.
+- `/task:request-review` keeps steps that can wait for a permission prompt out of the brief, replaces a reviewer that stopped making progress, and reads the whole report before a merge. Plugin 0.4.4.
 - `/task:plan` says that the framework importer keeps only `T-n` dependencies and exact `AC-n` entries, and drops anything else, such as `AGT-02/AC-1`, without a warning. Plugin 0.4.3.
 - Plugin 0.4.2: the reviewer agent trusts only the Owner approvals block in the review brief for what the owner approved. Raised so Claude Code picks up the guide that came with PR #57.
 - An agent can no longer put text in its own name that hides the real request in the approval dialog: the MCP tools refuse an actor that is not a plain `<harness>:<session>` id, also when it is the server's default.

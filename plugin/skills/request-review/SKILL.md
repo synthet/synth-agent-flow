@@ -25,10 +25,15 @@ A fresh subagent with its own reviewer identity meets both. Your evidence is som
 3. **Hand the prompt to a fresh subagent.** Don't review it yourself under the new name.
    - **Claude Code:** call the Agent tool with `subagent_type: "task:reviewer"` and the brief's `prompt` as the prompt.
      The subagent passes `--actor <reviewer>` (or MCP `actor`) on every tracker call.
+   - **Leave out steps that can wait for a permission prompt**, such as SSH, deletes or installs. The user may never see a
+     subagent's prompt, and the review then stops without an error. Name the claims the reviewer can't check, so it says so.
+   - **Check that it makes progress.** A long test run is progress. If it writes nothing for about 5 minutes and runs no
+     command, stop it, get a new brief (it has a fresh reviewer id) and start a new reviewer.
    - **Other harnesses:** give the same prompt to the harness's own subagent or a separate session.
    - **No subagent available:** run `agent-flow review <id> --swarm` for a multi-harness vote (it approves only on a real majority, when `swarm.autoApproveOnMajority` is on), or, when the user says they approve it, call `flow_human_action {id, action: "approve", reason}`, which asks them in a dialog.
 4. **Act on the result.**
-   - **Approved:** the ticket is `done`. If the user asked you to merge, the PR can now be merged; merging is still a separate step.
+   - **Approved:** the ticket is `done`. Read the whole report before anything else: an approval can carry comments. Fix each one or file it with `--discovered-from <id>`.
+     If the user asked you to merge, the PR can be merged after that. Merging stays a separate step, so never let a script merge on the approval status alone.
    - **Rejected:** the ticket is back `in_progress` with numbered fixes in a review comment. Fix them, then `task:complete` and this skill again.
      After `maxAttempts` rejections the ticket escalates to `needs-human`. Ask the user in-session to answer it: `flow_human_action {id, action: "unblock", reason}` shows them the escalation in a dialog. Don't send them to a terminal.
    - **Rejected again on the same criterion, each time for a new edge case** (a new adversarial path, not a regression):
