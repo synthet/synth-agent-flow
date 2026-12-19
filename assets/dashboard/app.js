@@ -441,12 +441,16 @@
     body.appendChild(acs);
 
     const deps = [...d.depends_on.map((x) => ["→", x]), ...d.dependents.map((x) => ["←", x]), ...d.children.map((x) => ["↳", x])];
-    if (deps.length) {
+    const pending = d.pending_deps ?? []; // a server started before an update does not send it
+    if (deps.length || pending.length) {
       const sec = el("div", { class: "section" }, el("h3", { text: "Dependencies" }));
       for (const [arrow, x] of deps) {
         sec.appendChild(el("div", { class: "dep", on: { click: () => openTicket(x.id) } },
           el("span", { text: arrow }), el("span", { class: "status-badge", style: { "--sc": scolor(x.status) }, text: STATUS_LABEL[x.status] }),
           el("span", { class: "mono", text: x.id }), el("span", { class: "chip", text: x.kind }), el("span", { class: "dep-title", text: x.title })));
+      }
+      for (const x of pending) {
+        sec.appendChild(el("div", { class: "dep" }, el("span", { text: "→" }), el("span", { class: "mono", text: x.id }), el("span", { class: "chip", text: x.kind }), el("span", { class: "dep-title", text: "not in this tracker yet" })));
       }
       body.appendChild(sec);
     }

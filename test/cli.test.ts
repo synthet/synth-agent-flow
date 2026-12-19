@@ -58,6 +58,25 @@ describe("cli", () => {
     expect(res.stdout).toContain(`lost link: ${child} → af-aaaaa (blocks)`);
   });
 
+  it("import names a link to a ticket that is not here yet, show lists it, and the import that brings the ticket says it is restored", async () => {
+    const dir = repo();
+    await af(dir, ["init"]);
+    const snapshot = (id: string, deps: unknown[]) => {
+      const file = path.join(dir, `${id}.jsonl`);
+      writeFileSync(file, JSON.stringify({ id, title: id, status: "ready", version: 1, deps, updated_at: "2026-12-17T00:00:00.000Z" }) + "\n");
+      return file;
+    };
+    const first = await af(dir, ["import", snapshot("af-aaaaa", [{ id: "af-xxxxx", kind: "blocks" }])]);
+    expect(first.code).toBe(0);
+    expect(first.stdout).toContain("pending link: af-aaaaa → af-xxxxx (blocks): af-xxxxx is not in this tracker yet");
+    expect((await af(dir, ["show", "af-aaaaa"])).stdout).toContain("→ blocks af-xxxxx (not in this tracker yet)");
+    expect((await af(dir, ["claim", "af-aaaaa"], "claude:a")).code).toBe(2);
+    const second = await af(dir, ["import", snapshot("af-xxxxx", [])]);
+    expect(second.stdout).toContain("restored link: af-aaaaa → af-xxxxx (blocks)");
+    expect(second.stdout).not.toContain("pending link");
+    expect((await af(dir, ["show", "af-aaaaa"])).stdout).toContain("→ blocks af-xxxxx (ready)");
+  });
+
   it("binds the ticket from the branch name", async () => {
     const dir = repo();
     await af(dir, ["init"]);
