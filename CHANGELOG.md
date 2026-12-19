@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - The pre-tool hook no longer refuses `docker exec <container> rm -r <path>` as outside the worktree: the path is in the container. This applies only when every `rm` in the command is in a plain `docker exec [-i -t -d --privileged -u -w -e] <container> rm …`. Quotes, substitution, redirects, other options and any host `rm` beside it keep the check. A container path on a bind mount is not detected. The check now reads every `rm -r` in a command, not only the first, so `rm -rf node_modules && rm -rf /etc/x` is refused.
 - The dashboard header shows the Agent Flow app icon (`/favicon.svg`, the ticket and arrow mark) instead of the old three-bar glyph drawn inline.
+- `/task:land` says how to publish the ticket list of a public repository without private names, and `/task:request-review` asks reviewers whether merging without a fix would do harm. Plugin 0.4.5.
+- `/task:request-review` starts the reviewer in the background, asks the user before a finished ticket is reopened (the CLI route doesn't ask by itself), and pins the merge to the reviewed commit. Plugin 0.4.5.
 - `/task:request-review` keeps reviewers away from permission prompts, replaces one that stopped making progress, and reads the whole report before a merge. An approval covers the reviewed commit only. Plugin 0.4.4.
 - `/task:plan` says that the framework importer keeps only `T-n` dependencies and exact `AC-n` entries, and drops anything else, such as `AGT-02/AC-1`, without a warning. Plugin 0.4.3.
 - Plugin 0.4.2: the reviewer agent trusts only the Owner approvals block in the review brief for what the owner approved. Raised so Claude Code picks up the guide that came with PR #57.
