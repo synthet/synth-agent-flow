@@ -36,6 +36,11 @@ A fresh subagent with its own reviewer identity meets both. Your evidence is som
    - which claims it can't check because of that. If a criterion needs such a check, run it yourself and give the output as
      evidence. The reviewer still decides whether that is enough.
 
+   **Ask about harm, not only for a verdict.** Every criterion can pass while a step is still unsafe. Add to the prompt:
+   - for each comment, say whether merging without a fix would do harm;
+   - when the change is text an agent will follow (a skill, a prompt, a runbook), read it as that agent and name every step
+     that is wrong, ambiguous or unsafe.
+
    **Check that it makes progress.** A command that waits for a prompt looks like one that runs. Look at when its output
    file last changed and which command it is on. About 5 minutes without output is a stall, unless that command normally
    takes longer, such as a full test run. Then check the ticket first: the reviewer may have decided already. If the
