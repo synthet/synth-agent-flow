@@ -62,7 +62,7 @@ Your actor id looks like `claude:1a2b3c4d`. If the hooks are installed they inje
     agent-flow export
     ```
     The re-exported snapshot carries current ticket states.
-    Import before the first tracker write whenever a pull, merge or branch switch changed `tickets.jsonl`, not only here. Before committing the snapshot, check that no ticket id in `git show HEAD:.agent-flow/tickets.jsonl` is missing from the working copy. Why: `export` writes only what this machine's `flow.db` holds, so tickets that arrived from another PC's merged PR vanish from the file without an error. Commit it in a `chore(tracker)` PR, never straight to the default branch.
+    Import before the first tracker write whenever a pull, merge or branch switch changed `tickets.jsonl`, not only here. Before committing the snapshot, check that no ticket id in `git show HEAD:.agent-flow/tickets.jsonl` is missing from the working copy. Why: a write keeps rows it has not imported in the file, but you don't see or work on their current state until the import, and enough local edits to an outdated ticket outrank the other PC's copy. An agent-flow older than this rule, or a server started before the update, still drops them without an error. If a command says `tickets.jsonl` was left as it is, repair the named line (remove conflict markers, keep every ticket line), then import and export. Commit it in a `chore(tracker)` PR, never straight to the default branch.
     Keep the snapshot in **one open PR at a time**. Leave it out of the others and re-export after each merge. Why: GitHub's merge ignores the `merge=union` rule in `.gitattributes`, so two open PRs that both change `tickets.jsonl` conflict.
 
 ## Lifecycle at a glance
