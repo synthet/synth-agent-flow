@@ -35,7 +35,7 @@ jobs:
       - run: npm test
       - name: Validate plugin manifests
         run: |
-          node -e "for (const f of ['.claude-plugin/marketplace.json','plugin/.claude-plugin/plugin.json','plugin/.mcp.json','plugin/hooks/hooks.json','mod/.claude-plugin/plugin.json','mod/hooks/hooks.json']) JSON.parse(require('fs').readFileSync(f,'utf8'))"
+          node -e "for (const f of ['.claude-plugin/marketplace.json','plugin/.claude-plugin/plugin.json','plugin/.claude-plugin/mcp.json','plugin/.claude-plugin/hooks/hooks.json','plugin/.antigravity-plugin/plugin.json','plugin/mcp_config.json','plugin/hooks.json','mod/.claude-plugin/plugin.json','mod/hooks/hooks.json']) JSON.parse(require('fs').readFileSync(f,'utf8'))"
       - name: Skill frontmatter (synthet-code-framework fields)
         run: |
           for f in plugin/skills/*/SKILL.md; do

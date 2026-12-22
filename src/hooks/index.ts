@@ -79,6 +79,11 @@ export function hookActor(input: HookInput, env: NodeJS.ProcessEnv = process.env
   return `claude:${sid || "session"}`;
 }
 
+/** The program whose hooks are running. Claude Code sets nothing; the plugin's Antigravity adapter names itself. */
+function hookHarness(env: NodeJS.ProcessEnv): string {
+  return env.AGENT_FLOW_HARNESS === "antigravity" ? "antigravity" : "claude";
+}
+
 export function readLoop(ws: Workspace): LoopState | null {
   if (!existsSync(ws.paths.loopFile)) return null;
   try {
@@ -113,7 +118,8 @@ function sessionStart(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): 
   const cwd = input.cwd ?? process.cwd();
   const actor = hookActor(input, env);
   ws.store.reap();
-  ws.store.seenAgent(actor, "claude");
+  const harness = hookHarness(env);
+  ws.store.seenAgent(actor, harness);
   // Persist the actor for later Bash calls so CLI writes match hook/MCP identity.
   if (env.CLAUDE_ENV_FILE && !env.AGENT_FLOW_ACTOR) {
     try {
@@ -128,7 +134,7 @@ function sessionStart(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): 
     ws.store.recordSession({
       session_id: input.session_id,
       ticket_id: bound?.id ?? null,
-      harness: "claude",
+      harness,
       actor,
       transcript_path: input.transcript_path ?? null,
       branch,
@@ -137,7 +143,12 @@ function sessionStart(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): 
   }
   const loop = readLoop(ws);
   const res = primeContext(ws.store, { branch, actor, ticketId: bound?.id, label: loop?.active ? loop.label : null, maxChars: 7000 });
-  const lines = [res.text, "", `Your agent-flow actor id is \`${actor}\` (pass it as \`actor\` to flow_* MCP tools; the CLI picks it up from AGENT_FLOW_ACTOR).`];
+  // Only Claude Code gives later shell commands the actor (CLAUDE_ENV_FILE). Elsewhere the CLI would act as the user.
+  const cliActor =
+    harness === "claude"
+      ? "the CLI picks it up from AGENT_FLOW_ACTOR"
+      : `and add \`--actor ${actor}\` to every agent-flow command, because without it the CLI acts as the user`;
+  const lines = [res.text, "", `Your agent-flow actor id is \`${actor}\` (pass it as \`actor\` to flow_* MCP tools; ${cliActor}).`];
   if (loop?.active) {
     lines.push(
       `Autonomous loop is ACTIVE (max ${loop.max_tickets} tickets${loop.label ? `, label ${loop.label}` : ""}). Follow the task:loop skill; ` +

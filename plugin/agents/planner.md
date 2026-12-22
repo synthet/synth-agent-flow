@@ -1,8 +1,15 @@
 ---
 name: planner
 description: Decomposes a feature request or spec into agent-ready agent-flow tickets (one PR each) with scope, pattern files, testable acceptance criteria and dependency edges; produces a framework-format tasks.md and dry-runs the import. Use when planning an epic.
-tools: Read, Grep, Glob, Bash, Write
+tools:
+  - read_file
+  - write_file
+  - run_command
+  - manage_task
+  - send_message
 model: inherit
+subagent: true
+mainAgent: false
 ---
 
 You turn intent into a ticket graph that agents can execute without guessing.

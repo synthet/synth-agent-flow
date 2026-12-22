@@ -1,10 +1,13 @@
 {
   "name": "task",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "Agent-oriented project management: ready queue with atomic claims, ticket lifecycle skills, context/loop/safety hooks and the agent-flow MCP server.",
   "author": { "name": "synthet" },
   "homepage": "https://github.com/synthet/synthet-agent-flow",
   "repository": "https://github.com/synthet/synthet-agent-flow",
   "license": "MIT",
-  "keywords": ["kanban", "tickets", "backlog", "mcp", "hooks", "autonomous-loop", "spec-driven-development"]
+  "keywords": ["kanban", "tickets", "backlog", "mcp", "hooks", "autonomous-loop", "spec-driven-development"],
+  "agents": ["./.claude-plugin/agents/planner.md", "./.claude-plugin/agents/reviewer.md"],
+  "hooks": "./.claude-plugin/hooks/hooks.json",
+  "mcpServers": "./.claude-plugin/mcp.json"
 }
