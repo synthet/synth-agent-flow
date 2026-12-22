@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agent-flow": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/scripts/af.mjs", "mcp", "--actor", "antigravity:mcp"]
+    }
+  }
+}

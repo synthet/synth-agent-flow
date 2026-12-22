@@ -105,6 +105,8 @@ HTTP statuses: 400 invalid, 401 unauthorised, 403 not owner, 404 not found, 409 
 
 Hooks always exit 0 with `{}` on malformed input or internal errors (they fail open). The one deliberate exception is the DoD gate's exit 2.
 
+These are Claude Code's payloads. For Antigravity, the plugin's `scripts/antigravity.mjs` translates its `SessionStart`, `PreToolUse`, `PostToolUse` and `Stop` hooks to and from them, and sets `AGENT_FLOW_HARNESS=antigravity`, so the session is recorded under that name and `session-start` tells the agent to pass `--actor` on the CLI.
+
 ## Config (`.agent-flow/config.json`)
 
 ```jsonc

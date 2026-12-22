@@ -51,6 +51,7 @@ Then wire up your agent harness. Pick one:
 |---|---|
 | Claude Code (recommended) | `/plugin marketplace add synthet/synthet-agent-flow`, then `/plugin install task@synthet-agent-flow` (and optionally `agent-flow-mod@synthet-agent-flow`) |
 | Claude Code without the plugin | `agent-flow install --harness claude [--statusline]` writes the MCP server to `.mcp.json`, the hooks to `.claude/settings.json`, and a CLAUDE.md block |
+| Antigravity (CLI 1.5.30 or App 2.41.1, or later) | From a checkout of this repo: `agy plugin install ./plugin`. See the [plugin README](plugin/README.md#antigravity) |
 | Cursor | `agent-flow install --harness cursor` writes `.cursor/mcp.json` and a `.cursor/rules/agent-flow.mdc` rule |
 | Codex | `agent-flow install --harness codex` writes `~/.codex/config.toml` `[mcp_servers.agent-flow]` and an AGENTS.md block |
 | synthet-code-framework project | `agent-flow install --framework .` adds the backlog-provider doc and the provider-order block |

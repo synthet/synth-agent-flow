@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Launch the agent-flow CLI (used by the plugin's .mcp.json for `agent-flow mcp`). Cross-platform.
+// Launch the agent-flow CLI (used by the plugin's .claude-plugin/mcp.json and mcp_config.json for `agent-flow mcp`). Cross-platform.
 // Falls back to npx when the CLI is not installed.
 import { spawn } from "node:child_process";
 import { resolveCli, spawnTarget } from "./resolve.mjs";
