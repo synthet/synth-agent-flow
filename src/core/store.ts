@@ -10,6 +10,7 @@ import { renameWithRetry } from "./fsutil.js";
 import { newTicketId } from "./ids.js";
 import { scrubMachinePaths, scrubNullable } from "./redact.js";
 import { isBranchName, token } from "./render.js";
+import { compareCopies, mergeSnapshot, recordState, type ImportConflict, type RemovedTicket, type SnapshotMerge, type SnapshotRow } from "./snapshot-merge.js";
 import { RULES, canTransition, type Action } from "./states.js";
 import type {
   AcceptanceCriterion,
@@ -36,12 +37,7 @@ export const GENESIS_HASH = "0".repeat(64);
 const ACTIVE: Status[] = ["claimed", "in_progress"];
 const CLOSED: Status[] = ["done", "cancelled"];
 
-/** A snapshot row the import did not apply because it disagrees with the local row on whether the ticket is closed. */
-export interface ImportConflict {
-  id: string;
-  kept: { status: Status; version: number };
-  incoming: { status: Status; version: number };
-}
+export type { ImportConflict };
 /** A local ticket that lost its `external_key` to another ticket in an imported snapshot. */
 export interface ImportTakeover {
   id: string;
@@ -197,6 +193,7 @@ export class FlowStore {
   private depth = 0;
   private dirty = false;
   private exportPending = false;
+  private lastNotice = "";
 
   constructor(db: DatabaseSync, opts: StoreOptions) {
     this.db = db;
@@ -1485,15 +1482,19 @@ export class FlowStore {
    * `external_key` and `spec_ref` are left alone so re-imports stay idempotent.
    */
   exportSnapshot(): string {
+    return this.snapshotRows().map((r) => `${r.line}\n`).join("");
+  }
+
+  private snapshotRows(): SnapshotRow[] {
     const ids = (this.db.prepare("SELECT id FROM tickets ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
-    const lines = ids.map((id) => {
+    return ids.map((id) => {
       const d = this.detail(id, { events: 0 });
       // Pending links too: an export without them would spread the loss to every other PC at the same version.
       const deps = (this.db
         .prepare("SELECT depends_on, kind FROM deps WHERE ticket_id = ? UNION SELECT depends_on, kind FROM pending_deps WHERE ticket_id = ? ORDER BY depends_on, kind")
         .all(id, id) as Array<{ depends_on: string; kind: string }>).map((r) => ({ id: r.depends_on, kind: r.kind }));
       const { events: _e, sessions: _s, depends_on: _d, pending_deps: _pd, dependents: _x, children: _c, blocked_by: _b, ac_total: _t, ac_verified: _v, parent: _p, ...rest } = d;
-      return canonical({
+      const line = canonical({
         ...rest,
         title: scrubMachinePaths(rest.title),
         body: scrubMachinePaths(rest.body),
@@ -1503,25 +1504,95 @@ export class FlowStore {
         acceptance: d.acceptance.map(({ updated_at: _u, waived_by: _w, added_by_owner: _o, ...a }) => ({ ...a, text: scrubMachinePaths(a.text), evidence: scrubNullable(a.evidence) })),
         comments: d.comments.map(({ id: _i, ...c }) => ({ ...c, body: scrubMachinePaths(c.body) })),
       });
+      return { id, line, state: recordState({ ...rest }) };
     });
-    return lines.length ? `${lines.join("\n")}\n` : "";
   }
 
+  /**
+   * Write the snapshot file. Rows in it that this database has not imported are kept (see `mergeSnapshot`), and stderr
+   * names them. A file that does not read as tickets is left as it is, and this throws.
+   *
+   * It all happens under the database's write lock, so two processes cannot interleave: the later one reads what the
+   * earlier one committed and wrote. Git does not take that lock.
+   */
   writeSnapshot(file: string): void {
     mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, this.exportSnapshot());
+    const merged = this.withWriteLock(() => {
+      const m = this.mergeWithFile(file);
+      try {
+        writeFileSync(tmp, m.text);
+        renameWithRetry(tmp, file);
+      } catch (err) {
+        rmSync(tmp, { force: true });
+        throw err;
+      }
+      return m;
+    });
+    this.reportMerge(path.basename(file), merged);
+  }
+
+  private mergeWithFile(file: string): SnapshotMerge {
+    let text = "";
     try {
-      renameWithRetry(tmp, file);
+      text = readFileSync(file, "utf8");
     } catch (err) {
-      rmSync(tmp, { force: true });
-      throw err;
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    let removed: Map<string, RemovedTicket> | undefined;
+    try {
+      return mergeSnapshot(this.snapshotRows(), text, { removed: (id) => (removed ??= this.removedTickets()).get(id), check: checkRecord });
+    } catch (err) {
+      if (!(err instanceof FlowError)) throw err;
+      throw new FlowError(err.code, `${path.basename(file)} was left as it is: ${err.message}`, {
+        nextSteps: ["repair the file: remove conflict markers, keep every ticket line", "agent-flow import", "agent-flow export"],
+      });
+    }
+  }
+
+  /** Tickets an import removed from this database, from the event log. An old row of one must not bring it back. */
+  private removedTickets(): Map<string, RemovedTicket> {
+    const out = new Map<string, RemovedTicket>();
+    for (const r of this.db.prepare("SELECT ts, payload FROM events WHERE action = 'snapshot.imported' ORDER BY seq").all() as Array<{ ts: number; payload: string }>) {
+      const p = json<{ takeovers?: ImportTakeover[]; removed_copies?: Array<{ id: string; version: number; updated_at: number }> }>(r.payload, {});
+      for (const t of p.takeovers ?? []) if (t.removed) out.set(t.id, { version: null, updated_at: Number(r.ts) });
+      for (const c of p.removed_copies ?? []) out.set(c.id, { version: c.version, updated_at: c.updated_at });
+    }
+    return out;
+  }
+
+  /** Run `fn` while no other process can write to the database. Joins an open transaction. */
+  private withWriteLock<T>(fn: () => T): T {
+    if (this.depth > 0) return fn();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      return fn();
+    } finally {
+      this.db.exec("ROLLBACK"); // `fn` only reads the database
+    }
+  }
+
+  /**
+   * Say on stderr what the file holds that the database does not. Kept rows stay until an import, so a long-running
+   * process names them once, not on every write. A conflict is always named: the row that lost is gone from the file.
+   */
+  private reportMerge(name: string, { kept, conflicts }: SnapshotMerge): void {
+    const some = (items: string[]) => (items.length > 5 ? `${items.slice(0, 5).join(", ")} and ${items.length - 5} more` : items.join(", "));
+    const notice = kept.length
+      ? `agent-flow: ${name} has ${kept.length} ticket(s) that this database lacks or has an older copy of; kept in the file: ${some(kept)}. Run agent-flow import\n`
+      : "";
+    if (notice && notice !== this.lastNotice) process.stderr.write(notice);
+    this.lastNotice = notice;
+    if (conflicts.length) {
+      const rows = conflicts.map((c) => `${c.id} ${c.kept.status} v${c.kept.version} over ${c.incoming.status} v${c.incoming.version}`);
+      process.stderr.write(`agent-flow: ${name}: kept ${some(rows)}; check which is right\n`);
     }
   }
 
   /**
    * The snapshot is derived from the database, and the transaction has already committed. Failing here would
    * tell the caller a change was lost when it was not: a claim would stay leased to an agent that thinks it lost.
+   * That includes a file with conflict markers or a torn line, which is left for somebody to repair.
    * The next write, or `agent-flow export`, brings the file up to date.
    */
   private exportAfterCommit(file: string): void {
@@ -1560,6 +1631,7 @@ export class FlowStore {
     records.forEach(checkRecord);
     const inSnapshot = new Set(records.map((r) => String(r.id)));
     const takeovers = new Map<string, ImportTakeover>();
+    const removedCopies = new Map<string, { id: string; version: number; updated_at: number }>();
     return this.tx(() => {
       const written = new Set<string>();
       for (const r of records) {
@@ -1569,30 +1641,12 @@ export class FlowStore {
           | { updated_at: number; version: number; status: Status }
           | undefined;
         if (current) {
-          const incoming = { version: Number(r.version ?? 1), status: String(r.status ?? "backlog") as Status };
-          if (CLOSED.includes(current.status) && !CLOSED.includes(incoming.status)) {
-            // An open copy of a closed ticket is a stale row (a reaper release, an old claim), not a reopen: reopen is its own action.
-            if (incoming.version > current.version || updatedAt > current.updated_at) {
-              conflicts.push({ id, kept: { status: current.status, version: current.version }, incoming });
-            }
+          const { version, status } = recordState(r);
+          const verdict = compareCopies(current, { version, status, updated_at: updatedAt });
+          if (verdict === "conflict") conflicts.push({ id, kept: { status: current.status, version: current.version }, incoming: { version, status } });
+          if (verdict !== "replace") {
             skipped++;
             continue;
-          }
-          if (CLOSED.includes(incoming.status) && !CLOSED.includes(current.status)) {
-            // A close beats an open row of the same version (diverged copies: the close is the decision). An open row with a
-            // higher version may be a real reopen here, so it stays, but the close is reported rather than dropped silently.
-            if (incoming.version < current.version) {
-              conflicts.push({ id, kept: { status: current.status, version: current.version }, incoming });
-              skipped++;
-              continue;
-            }
-          } else {
-            const newer =
-              incoming.version !== current.version ? incoming.version > current.version : updatedAt > current.updated_at;
-            if (!newer) {
-              skipped++;
-              continue;
-            }
           }
         }
         const ms = (v: unknown) => (typeof v === "string" ? Date.parse(v) || null : null);
@@ -1626,10 +1680,11 @@ export class FlowStore {
         };
         const cols = Object.keys(values);
         // The imported ticket takes over its external_key from a local ticket with another id.
-        const holder = this.db.prepare("SELECT id, external_key FROM tickets WHERE external_key = ? AND id <> ?").get(values.external_key, id) as
-          | { id: string; external_key: string }
+        const found = this.db.prepare("SELECT id, external_key, version, updated_at FROM tickets WHERE external_key = ? AND id <> ?").get(values.external_key, id) as
+          | { id: string; external_key: string; version: number; updated_at: number }
           | undefined;
-        if (holder) {
+        if (found) {
+          const holder = { id: found.id, external_key: found.external_key };
           // A ticket the snapshot also has is a different ticket, not a local copy of this one: deleting it would drop links to it.
           const removed = !inSnapshot.has(holder.id);
           const links = removed
@@ -1640,8 +1695,10 @@ export class FlowStore {
                 )
                 .all(holder.id, holder.id, holder.id) as unknown as ImportLink[]).map((l) => ({ ...l }))
             : [];
-          if (removed) this.db.prepare("DELETE FROM tickets WHERE id = ?").run(holder.id);
-          else this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
+          if (removed) {
+            this.db.prepare("DELETE FROM tickets WHERE id = ?").run(holder.id);
+            removedCopies.set(holder.id, { id: holder.id, version: found.version, updated_at: found.updated_at });
+          } else this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
           takeovers.set(holder.id, { ...holder, by: id, removed, links });
         }
         // This record sets the ticket's own key, so a key it gave up earlier in this import is not a loss.
@@ -1684,6 +1741,8 @@ export class FlowStore {
           updated,
           skipped,
           ...(taken.length ? { takeovers: taken } : {}),
+          // Which copy was removed, so that an older row in a file does not bring the ticket back.
+          ...(removedCopies.size ? { removed_copies: [...removedCopies.values()] } : {}),
           ...(pending_links.length ? { pending_links } : {}),
           ...(restored_links.length ? { restored_links } : {}),
         });

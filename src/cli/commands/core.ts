@@ -620,7 +620,7 @@ register(
   {
     name: "export",
     group: "data",
-    summary: "Write tickets.jsonl (or --stdout / --out file)",
+    summary: "Write tickets.jsonl, keeping rows not imported yet (--stdout / --out file: this database only)",
     usage: "export [--out file] [--stdout]",
     options: { out: { type: "string", short: "o" }, stdout: { type: "boolean" } },
     run(ctx) {
