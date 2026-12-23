@@ -322,7 +322,11 @@ register({
       }
       const st = loop.resumeLoop(ws, ctx.actor);
       const done = loopTicketsDone(ws, st, st.actor ?? ctx.actor);
-      return ctx.print(st, () => `loop resumed: ${done}/${st.max_tickets} ticket(s) done${st.label ? `, labelled ${st.label}` : ""}. Stop: touch .agent-flow/STOP or agent-flow loop stop.`);
+      const whose =
+        st.actor && st.actor !== ctx.actor
+          ? ` Only ${st.actor}, the session that armed it, goes on. If that session is gone, start a new loop: agent-flow loop start --max <N>.`
+          : "";
+      return ctx.print(st, () => `loop resumed: ${done}/${st.max_tickets} ticket(s) done${st.label ? `, labelled ${st.label}` : ""}.${whose} Stop: touch .agent-flow/STOP or agent-flow loop stop.`);
     }
     if (sub === "stop") return ctx.print(loop.stopLoop(ws, ctx.actor), "loop stopped (STOP file written)");
     if (sub === "status") return ctx.print(readLoop(ws) ?? { active: false }, () => JSON.stringify(readLoop(ws) ?? { active: false }, null, 2));
