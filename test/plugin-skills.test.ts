@@ -52,8 +52,9 @@ it("the loop skill resumes the loop after an unblock, so the rest of the budget 
   expect(text).toMatch(/If they decline or don't answer, report the blocker and stop; if they accept, run/);
   expect(text).toMatch(/usage error.*don't fall back to `loop start`/);
   // The budget first: nobody should wait for a lease and then find nothing left to spend.
-  expect(text).toMatch(/`loop run` has no resume.*leaves 0.*unfinished.*wait until.*lease.*Tell the user/);
-  expect(text).toMatch(/`NOT_OWNER`.*another session/);
+  // And the user hears about the wait before it starts, not after.
+  expect(text).toMatch(/`loop run` has no resume.*leaves 0.*unfinished.*tell the user how long.*`lease_until`.*Then wait/);
+  expect(text).toMatch(/`NOT_OWNER`.*another session.*Report which one and stop\..*Only the user.*replaces/);
 });
 
 describe("retro skill", () => {

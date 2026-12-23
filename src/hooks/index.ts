@@ -101,7 +101,8 @@ export function writeLoop(ws: Workspace, state: LoopState): void {
  * How many tickets of the loop's budget are spent, seen from `actor`: tickets it submitted or closed since the loop was
  * armed, each counted once however often it was rejected and submitted again. One it holds again (a rejection, an answered
  * escalation) is not finished. A loop a human armed names no session, so the tickets of every agent session count there:
- * whichever session goes on, the run stays within its budget.
+ * whichever session goes on gets only what is left. This is no hard limit: a ticket that another session has claimed but not
+ * submitted yet is not counted, so sessions that work in parallel can go past `max_tickets`.
  */
 export function loopTicketsDone(ws: Workspace, loop: LoopState, actor: string): number {
   const started = Date.parse(loop.started_at);
