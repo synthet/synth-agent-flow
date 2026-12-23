@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "task",
   "displayName": "Agent Flow",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "description": "Agent-oriented project management: ready queue with atomic claims, ticket lifecycle skills, context/loop/safety hooks and the agent-flow MCP server.",
   "author": { "name": "synthet" },
   "homepage": "https://github.com/synthet/synthet-agent-flow",

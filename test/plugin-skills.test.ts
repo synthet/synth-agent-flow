@@ -48,6 +48,11 @@ it("the loop skill resumes the loop after an unblock, so the rest of the budget 
   const text = skills.find((s) => s.name === "loop")!.text;
   expect(text).toMatch(/if they accept, run `agent-flow loop resume`/);
   expect(text).not.toContain("arm the loop again");
+  // The answer the agent may get, in one place; and an older CLI is no reason for a new full budget.
+  expect(text).toMatch(/If they decline or don't answer, report the blocker and stop; if they accept, run/);
+  expect(text).toMatch(/usage error.*don't fall back to `loop start`/);
+  expect(text).toMatch(/`loop run` has no resume.*lease/);
+  expect(text).toMatch(/leaves 0.*unfinished/);
 });
 
 describe("retro skill", () => {

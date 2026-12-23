@@ -1,9 +1,9 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { loopTicketsDone, runHook, snapshot, statusLine, writeLoop, readLoop } from "../src/hooks/index.js";
-import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
+import { hookActor, loopTicketsDone, runHook, snapshot, statusLine, writeLoop, readLoop } from "../src/hooks/index.js";
+import { initWorkspace, openWorkspace, resolveActor } from "../src/core/workspace.js";
 import { claimTicket } from "../src/core/service.js";
 import { resumeLoop, startLoop, stopLoop } from "../src/integrations/loop.js";
 import { tempDir } from "./helpers.js";
@@ -43,6 +43,16 @@ describe("hooks", () => {
     expect(out.hookSpecificOutput.additionalContext).toContain("Ready one");
     expect(out.hookSpecificOutput.additionalContext).toContain(ACTOR);
     expect(readFileSync(envFile, "utf8")).toBe(`export AGENT_FLOW_ACTOR=${ACTOR}\n`);
+  });
+
+  it("the hooks and the CLI or MCP server name one session the same", () => {
+    for (const session of ["36ea3dc7-964d-4c2c-9c2e-3d25df194d74", "ab_c/d:ef12345"]) {
+      vi.stubEnv("AGENT_FLOW_ACTOR", "");
+      vi.stubEnv("CLAUDE_SESSION_ID", "");
+      vi.stubEnv("CLAUDE_CODE_SESSION_ID", session);
+      expect(resolveActor()).toBe(hookActor({ session_id: session }, env()));
+    }
+    vi.unstubAllEnvs();
   });
 
   it("session-start with an empty queue says to file the user's request as a ticket, not to stop", async () => {
@@ -407,6 +417,21 @@ describe("hooks", () => {
       submit(a);
       expect((await stop(dir)).stdout).toBe("{}");
       expect(readLoop(ws)?.halted).toBe("completed 2/2 tickets");
+      ws.close();
+    });
+
+    it("resuming a loop a human armed counts the session that ran it, whoever resumes", async () => {
+      const { dir, ws, submit } = armed(1);
+      startLoop(ws, { max: 1, label: "agent-ok" });
+      expect(readLoop(ws)?.actor).toBeNull();
+      submit();
+      expect((await stop(dir)).stdout).toBe("{}");
+      expect(readLoop(ws)).toMatchObject({ actor: ACTOR, halted: "completed 1/1 tickets" });
+      expect(() => resumeLoop(ws, "human:x")).toThrow(/no budget left \(1\/1/);
+      expect(() => resumeLoop(ws, "claude:other")).toThrow(ACTOR);
+      startLoop(ws, { max: 2, label: "agent-ok" });
+      await stop(dir);
+      expect(readLoop(ws)).toMatchObject({ active: true, actor: ACTOR });
       ws.close();
     });
 

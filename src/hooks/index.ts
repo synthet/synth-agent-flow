@@ -6,7 +6,7 @@ import { runDod } from "../core/dod.js";
 import { ticketIdFromBranch } from "../core/ids.js";
 import { currentBranch, resolveRoot, worktreeTop, flowPaths } from "../core/paths.js";
 import type { Ticket } from "../core/types.js";
-import { isInitialized, openWorkspace, type Workspace } from "../core/workspace.js";
+import { claudeActor, isInitialized, openWorkspace, type Workspace } from "../core/workspace.js";
 import { execFileSync } from "node:child_process";
 import { attachNotifiers, flushOutbox } from "../integrations/notify.js";
 import { maybeReconcile } from "../integrations/github.js";
@@ -75,8 +75,7 @@ const json = (v: unknown): HookResult => ({ stdout: JSON.stringify(v), code: 0 }
 
 export function hookActor(input: HookInput, env: NodeJS.ProcessEnv = process.env): string {
   if (env.AGENT_FLOW_ACTOR) return env.AGENT_FLOW_ACTOR;
-  const sid = (input.session_id ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 8);
-  return `claude:${sid || "session"}`;
+  return claudeActor(input.session_id ?? "");
 }
 
 /** The program whose hooks are running. Claude Code sets nothing; the plugin's Antigravity adapter names itself. */
@@ -376,7 +375,9 @@ function isInterrupted(resp: unknown): boolean {
 function stop(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResult {
   const cwd = input.cwd ?? process.cwd();
   const actor = hookActor(input, env);
-  const loop = readLoop(ws);
+  const saved = readLoop(ws);
+  // A loop a human armed names no session. The one that runs it is recorded, so `loop resume` counts its tickets.
+  const loop = saved && { ...saved, actor: saved.actor ?? actor };
   const block = (reason: string) => json({ decision: "block", reason });
   const mine = ws.store.list({ owner: actor, status: ["claimed", "in_progress"] });
   const current = boundTicket(ws, cwd, actor) ?? mine[0] ?? null;

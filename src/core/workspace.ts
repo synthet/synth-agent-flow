@@ -110,13 +110,18 @@ export function initWorkspace(
   return { paths, created };
 }
 
+/** The actor id of a Claude Code session. The hooks, the CLI and the MCP server share it, or one session holds tickets under two ids. */
+export function claudeActor(sessionId: string): string {
+  return `claude:${sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 8) || "session"}`;
+}
+
 /** Resolve the actor id: explicit → env → harness:session → `human:$USER`. */
 export function resolveActor(explicit?: string | null): string {
   if (explicit) return explicit;
   const env = process.env.AGENT_FLOW_ACTOR;
   if (env) return env;
   const session = process.env.CLAUDE_SESSION_ID || process.env.CLAUDE_CODE_SESSION_ID;
-  if (session) return `claude:${session.slice(0, 12)}`;
+  if (session) return claudeActor(session);
   if (process.env.CODEX_SESSION_ID) return `codex:${process.env.CODEX_SESSION_ID.slice(0, 12)}`;
   return localHuman();
 }
