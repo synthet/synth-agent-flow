@@ -1,10 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { runHook, snapshot, statusLine, writeLoop, readLoop } from "../src/hooks/index.js";
+import { loopTicketsDone, runHook, snapshot, statusLine, writeLoop, readLoop } from "../src/hooks/index.js";
 import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { claimTicket } from "../src/core/service.js";
+import { resumeLoop, startLoop, stopLoop } from "../src/integrations/loop.js";
 import { tempDir } from "./helpers.js";
 
 const SID = "abcd1234-ffff-0000";
@@ -348,6 +349,142 @@ describe("hooks", () => {
     const ws4 = openWorkspace(dir);
     expect(readLoop(ws4)?.halted).toBe("StopFailure: rate_limit");
     ws4.close();
+  });
+
+  describe("a loop armed again after an in-session unblock (af-zeikv)", () => {
+    const stop = (dir: string) => hook("stop", { cwd: dir, session_id: SID, stop_hook_active: false });
+    /** A loop with `max` tickets of budget and four ready tickets. `submit` claims one and submits it. */
+    function armed(max: number) {
+      const { dir, git } = repo();
+      const ws = openWorkspace(dir);
+      for (let i = 1; i <= 4; i++) ws.store.create({ title: `loop ${i}`, status: "ready", labels: ["agent-ok"] }, "human:x");
+      startLoop(ws, { max, label: "agent-ok", actor: ACTOR });
+      const submit = (id = ws.store.ready({ limit: 1 })[0].id) => {
+        if (ws.store.get(id).status === "ready") claimTicket(ws, id, ACTOR);
+        ws.store.comment(id, "handoff", "done", ACTOR);
+        ws.store.transition(id, "submit", ACTOR);
+        return id;
+      };
+      /** Claim the next ticket and switch to its branch, as the work skill does. */
+      const take = () => {
+        const t = claimTicket(ws, null, ACTOR, {});
+        git("switch", "-q", "-c", t.branch!);
+        return t.id;
+      };
+      return { dir, ws, submit, take };
+    }
+
+    it("names the ticket the session holds again, not a new one, while it is on another ticket's branch", async () => {
+      const { dir, ws, submit, take } = armed(2);
+      const a = submit();
+      const b = take();
+      ws.store.transition(a, "reject", "human:x", { reason: "again" });
+      submit(b);
+      const { reason } = JSON.parse((await stop(dir)).stdout);
+      expect(reason).toContain(`${a} is still in_progress`);
+      expect(reason).toContain("1/2");
+      submit(a);
+      expect((await stop(dir)).stdout).toBe("{}");
+      expect(readLoop(ws)?.halted).toBe("completed 2/2 tickets");
+      ws.close();
+    });
+
+    it("a resumed loop offers no ticket past --max, also on another ticket's branch", async () => {
+      const { dir, ws, submit, take } = armed(2);
+      const a = submit();
+      for (let i = 0; i < 2; i++) {
+        ws.store.transition(a, "reject", "human:x", { reason: "again" });
+        submit(a);
+      }
+      const b = take();
+      expect(ws.store.transition(a, "reject", "human:x", { reason: "again" }).status).toBe("blocked");
+      submit(b);
+      expect((await stop(dir)).stdout).toBe("{}");
+      expect(readLoop(ws)?.halted).toBe("completed 2/2 tickets");
+      ws.store.transition(a, "unblock", "human:x");
+      resumeLoop(ws, ACTOR);
+      expect(JSON.parse((await stop(dir)).stdout).reason).toContain(`${a} is still in_progress`);
+      submit(a);
+      expect((await stop(dir)).stdout).toBe("{}");
+      expect(readLoop(ws)?.halted).toBe("completed 2/2 tickets");
+      ws.close();
+    });
+
+    it("counts the newest events in a tracker with more than 10,000", () => {
+      const { ws, submit } = armed(2);
+      ws.store.tx(() => {
+        for (let i = 0; i < 10_000; i++) ws.store.record("test.filler", "system:test", null);
+      });
+      submit();
+      expect(loopTicketsDone(ws, readLoop(ws)!, ACTOR)).toBe(1);
+      ws.close();
+    });
+
+    it("resume keeps what was left of the budget; start is a new run", async () => {
+      const { dir, ws, submit } = armed(2);
+      submit();
+      const before = readLoop(ws)!;
+      stopLoop(ws, ACTOR, "needs-human");
+      const st = resumeLoop(ws, ACTOR);
+      expect(st).toMatchObject({ active: true, halted: null, started_at: before.started_at, max_tickets: 2, label: "agent-ok" });
+      expect(existsSync(ws.paths.stopFile)).toBe(false);
+      expect(ws.store.events({ limit: 1000 }).at(-1)).toMatchObject({ action: "loop.resumed", actor: ACTOR, payload: { max: 2, done: 1, label: "agent-ok" } });
+      expect(JSON.parse((await stop(dir)).stdout).reason).toContain("Loop: 1/2 tickets done");
+      submit();
+      expect((await stop(dir)).stdout).toBe("{}");
+      expect(readLoop(ws)).toMatchObject({ active: false, halted: "completed 2/2 tickets" });
+      expect(() => resumeLoop(ws, ACTOR)).toThrow(/no budget left/);
+      startLoop(ws, { max: 2, label: "agent-ok", actor: ACTOR });
+      expect(JSON.parse((await stop(dir)).stdout).reason).toContain("Loop: 0/2 tickets done");
+      ws.close();
+    });
+
+    it.each([1, 3])("an escalated ticket can be finished after the unblock, and counts once however often it was submitted (max %i)", async (max) => {
+      const { dir, ws, submit } = armed(max);
+      const id = submit();
+      for (let i = 0; i < 2; i++) {
+        ws.store.transition(id, "reject", "human:x", { reason: "again" });
+        submit(id);
+      }
+      expect(ws.store.transition(id, "reject", "human:x", { reason: "again" }).status).toBe("blocked");
+      stopLoop(ws, ACTOR, "needs-human");
+      ws.store.transition(id, "unblock", "human:x");
+      resumeLoop(ws, ACTOR);
+      const next = JSON.parse((await stop(dir)).stdout);
+      expect(next.reason).toContain(`${id} is still in_progress`);
+      expect(next.reason).toContain(`0/${max}`);
+      submit(id);
+      const after = JSON.parse((await stop(dir)).stdout);
+      if (max === 1) expect(readLoop(ws)?.halted).toBe("completed 1/1 tickets");
+      else expect(after.reason).toContain("Loop: 1/3 tickets done");
+      ws.close();
+    });
+
+    it("keeps the continuation count, and a stop right after resuming is not taken for no progress", async () => {
+      const { dir, ws } = armed(2);
+      await stop(dir);
+      await stop(dir);
+      expect(readLoop(ws)?.blocks).toBe(2);
+      stopLoop(ws, ACTOR, "needs-human");
+      expect(resumeLoop(ws, ACTOR).blocks).toBe(2);
+      expect(JSON.parse((await hook("stop", { cwd: dir, session_id: SID, stop_hook_active: true })).stdout).decision).toBe("block");
+      writeLoop(ws, { ...readLoop(ws)!, active: false, blocks: 12 });
+      expect(() => resumeLoop(ws, ACTOR)).toThrow(/no budget left/);
+      ws.close();
+    });
+
+    it("needs a loop to resume, and the session that armed it", () => {
+      const { dir } = repo();
+      const ws = openWorkspace(dir);
+      expect(() => resumeLoop(ws, ACTOR)).toThrow(/no loop to resume/);
+      startLoop(ws, { max: 2, label: null, actor: "claude:other" });
+      stopLoop(ws, "claude:other");
+      // The Stop hook counts the tickets of the session it runs in, so another one would start from zero.
+      expect(() => resumeLoop(ws, ACTOR)).toThrow(/claude:other/);
+      expect(readLoop(ws)?.active).toBe(false);
+      expect(existsSync(ws.paths.stopFile)).toBe(true);
+      ws.close();
+    });
   });
 
   it("session-end records the transcript pointer and flags a missing handoff", async () => {

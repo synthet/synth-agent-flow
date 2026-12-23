@@ -437,7 +437,12 @@ describe("FlowStore human approval", () => {
     expect(forced).toContain(`flow_human_action {"id":"${id}","action":"close","force":true`);
     const set = steps(() => store.setStatusAdmin(id, "done", "claude:a", "x"));
     expect(set).toContain(`flow_human_action {"id":"${id}","action":"set_status","status":"done"`);
-    for (const s of [forced, set]) expect(s).toMatch(/don't send them to another shell/);
+    // Only the unblock action answers a needs-human escalation; a status set to in_progress leaves it standing.
+    const unblock = steps(() => store.transition(id, "unblock", "claude:a", { force: true, reason: "x" }));
+    expect(unblock).toContain(`flow_human_action {"id":"${id}","action":"unblock","reason":"…"}`);
+    expect(unblock).not.toContain("set_status");
+    expect(steps(() => store.transition(id, "release", "claude:a", { force: true, reason: "x" }))).toContain('"action":"set_status"');
+    for (const s of [forced, set, unblock]) expect(s).toMatch(/don't send them to another shell/);
   });
 
   it("counts only an approval a human gave", () => {

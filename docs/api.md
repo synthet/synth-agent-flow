@@ -21,7 +21,7 @@ Codes are `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_TRANSITION`, `CLAIM_CONFLICT
 | agents | `prime [--ticket] [--branch]` · `branch <id>` · `dod` · `agent register --harness --skills` · `agent list` · `worktree create\|rm\|path <id>` · `hook <event>` · `statusline` · `snapshot [--session id]` |
 | sdd | `import-tasks <file\|dir> [--format auto\|framework\|speckit\|openspec\|checklist] [--spec spec.md] [--epic id] [--no-epic] [--backlog] [--dry-run]` · `import-backlog [items.md]` |
 | integrations | `github push [<id>…]\|reconcile\|pr <id>\|body <id>` · `mailbox test\|flush\|status` · `review <id> --brief [--harness h]` · `review <id> --swarm [--agents …] [--dry-run]` |
-| automation | `loop start\|run\|stop\|status [--max N] [--label l] [--harness claude\|codex] [--max-turns N]` |
+| automation | `loop start\|resume\|run\|stop\|status [--max N] [--label l] [--harness claude\|codex] [--max-turns N]` |
 | servers | `serve [--port 8791] [--open] [--no-registry]` · `workspaces [list]\|add [dir…]\|remove <id\|dir>…\|scan [root] [--dry-run]` · `mcp` |
 | data | `export [--out f\|--stdout]` · `import [file]` · `check-snapshot [file]` · `reap` · `audit verify` |
 

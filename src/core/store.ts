@@ -1004,7 +1004,9 @@ export class FlowStore {
           nextSteps:
             action === "approve" || action === "close"
               ? [askUserStep(`{"id":"${id}","action":"${action}","force":true,"reason":"…"}`)]
-              : [askUserStep(`{"id":"${id}","action":"set_status","status":"<status>","reason":"…"}`)],
+              : action === "unblock" // A status set directly would leave the needs-human escalation standing.
+                ? [askUserStep(`{"id":"${id}","action":"unblock","reason":"…"}`)]
+                : [askUserStep(`{"id":"${id}","action":"set_status","status":"<status>","reason":"…"}`)],
         });
       }
       if (!canTransition(action, t.status)) {
