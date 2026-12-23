@@ -23,7 +23,7 @@ Codes are `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_TRANSITION`, `CLAIM_CONFLICT
 | integrations | `github push [<id>…]\|reconcile\|pr <id>\|body <id>` · `mailbox test\|flush\|status` · `review <id> --brief [--harness h]` · `review <id> --swarm [--agents …] [--dry-run]` |
 | automation | `loop start\|run\|stop\|status [--max N] [--label l] [--harness claude\|codex] [--max-turns N]` |
 | servers | `serve [--port 8791] [--open] [--no-registry]` · `workspaces [list]\|add [dir…]\|remove <id\|dir>…\|scan [root] [--dry-run]` · `mcp` |
-| data | `export [--out f\|--stdout]` · `import [file]` · `reap` · `audit verify` |
+| data | `export [--out f\|--stdout]` · `import [file]` · `check-snapshot [file]` · `reap` · `audit verify` |
 
 When a lifecycle or detail command gets no `<id>`, it uses the ticket bound to the current branch (`af/<id>-…`). If no ticket is bound, it falls back to the actor's active ticket.
 
@@ -137,6 +137,7 @@ Environment overrides:
 | `AGENT_FLOW_DB` | DB file |
 | `AGENT_FLOW_ACTOR` | actor id |
 | `AGENT_FLOW_HOST` | this host's name for `claims.home` (default `os.hostname()`) |
+| `AGENT_FLOW_PRIVATE_WORDS` | the private word list (absolute path; default `~/.agent-flow/private-words.txt`; `off` turns it off). See [Private names](architecture.md#private-names) |
 | `AGENT_FLOW_BIN` | how the plugin, mod and installer invoke the CLI |
 | `AGENT_MAIL_BIN` | the mailbox CLI |
 | `AGENT_FLOW_SWARM_PATH` | the swarm checkout |

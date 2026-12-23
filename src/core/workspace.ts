@@ -4,6 +4,7 @@ import path from "node:path";
 import { defaultConfig, loadConfig, saveConfig, type FlowConfig } from "./config.js";
 import { FlowError } from "./errors.js";
 import { flowPaths, git, resolveRoot, samePath, type FlowPaths } from "./paths.js";
+import { loadPrivateWords } from "./private-words.js";
 import { FlowStore } from "./store.js";
 
 export interface Workspace {
@@ -40,7 +41,7 @@ function openPaths(paths: FlowPaths, requireInit: boolean): Workspace {
   }
   const config = loadConfig(paths.config);
   const fresh = !existsSync(paths.db);
-  const store = FlowStore.open(paths.db, { config, snapshotPath: paths.snapshot });
+  const store = FlowStore.open(paths.db, { config, snapshotPath: paths.snapshot, privateWords: () => loadPrivateWords(root) });
   if (fresh && existsSync(paths.snapshot)) {
     store.importSnapshot(readFileSync(paths.snapshot, "utf8"), "system:bootstrap");
   }

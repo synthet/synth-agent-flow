@@ -24,7 +24,26 @@
   - People and runs: `sessions` holds transcript *pointers*, never transcripts. `agents` records who has been seen.
   - Infrastructure: `events`, `outbox`, `locks`, `kv`.
 - **Snapshot.** `tickets.jsonl` holds one ticket per line in canonical JSON (sorted keys), sorted by id. It is rewritten atomically (tmp file plus rename) after every committed mutation. A write merges with the file on disk, under the database's write lock: a row that `import` would accept (a ticket this database lacks, or a newer copy) stays in the file, and stderr names it until it is imported. An older row loses to the database, and so does a row of a ticket that an import removed here, unless it is newer than the removed copy. The database itself changes only through `import`. A file with conflict markers, a torn line or an invalid row is left as it is: the mutation still succeeds, stderr names the line, and an explicit `agent-flow export` fails. `export --stdout` and `--out <file>` write the database alone. Git does not take the lock, so a pull during a write can still be overwritten. `.gitattributes` marks it `merge=union`. On a fresh clone the DB is rebuilt from it. `agent-flow import` merges a teammate's snapshot: the copy with the higher `version` wins, then the newer `updated_at`. An open copy never replaces a done or cancelled ticket; the import keeps the closed row and lists it under `conflicts`, since only `reopen` reopens a ticket. A closed copy replaces an open row of the same or a lower version; an open row with a higher version is kept, and the close is listed under `conflicts`. When an imported ticket takes over another local ticket's `external_key`, a local ticket that is in the snapshot too keeps its row and links and only gives up the key; one that is not is removed. `takeovers` lists both, with the links a removed ticket had. A link to a ticket that is neither in the database nor in the snapshot is kept in `pending_deps`, listed under `pending_links` and still exported; the import that brings the ticket restores it and lists it under `restored_links`. Until then a pending `blocks` link counts as an open blocker.
+- **Private names.** See [below](#private-names).
 - **IDs** look like `<prefix>-<5 base36>`. They are hash-style, so tickets created on different branches or machines never collide.
+
+### Private names
+
+`tickets.jsonl` is committed, often to a public repository. Export removes machine paths by their shape, but a PC name, a private repository, a client or an address has no shape, so you list them in a file outside the repository:
+
+```text
+# ~/.agent-flow/private-words.txt
+pc-1 = <a PC name>
+lan-1 = <an address, with or without a port>
+```
+
+- **Export** writes `redacted-pc-1` for the first word, in every text field and also in rows another PC wrote. The database keeps the original, so the event log and its hashes don't change, and old notes are covered on the next write.
+- **Matching** ignores case and also finds a word inside a longer one. A word needs at least 3 characters.
+- **Labels** are yours: lower-case letters, digits and `-`. A label that repeats or would contain a listed word is refused. Keep a label when you edit the list, and copy the same file to every PC that exports; otherwise their snapshots differ.
+- **`agent-flow check-snapshot`** exits 1 while a listed word is left. It names the ticket, the line and the label, never the word. A word in a ticket or criterion id is reported too, but export can't replace it. CI has no list, so run the check before you push.
+- **Refusals.** A list inside the repository or one of its worktrees, one that `AGENT_FLOW_PRIVATE_WORDS` names but that is missing, or one that can't be read: `export` and `check-snapshot` fail, and other commands do their work but leave the file as it was. Without a list, both commands say so and go on.
+- **Import** keeps the local owner, branch, key, labels and similar fields when the incoming copy differs only by replaced words. Titles, bodies and notes of a newer copy arrive with the placeholder. On a PC that never had the original, the placeholder is all there is.
+- **Limits.** Only listed words are replaced, so still read what you publish. Text already pushed stays in the history. An agent-flow version without this feature, such as a server that was not restarted, writes the names back.
 
 ## Concurrency
 

@@ -2,10 +2,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { primeContext } from "../../core/context.js";
 import { FlowError } from "../../core/errors.js";
-import { currentBranch, worktreeTop } from "../../core/paths.js";
+import { currentBranch, resolveRoot, worktreeTop } from "../../core/paths.js";
 import { applyAction, branchFor, checkDod, claimTicket, submitTicket } from "../../core/service.js";
 import type { Action } from "../../core/states.js";
 import { currentHost, STATUSES, type Status } from "../../core/config.js";
+import { loadPrivateWords, privateWordsNotice } from "../../core/private-words.js";
 import { checkSnapshot } from "../../core/snapshot-check.js";
 import { initWorkspace } from "../../core/workspace.js";
 import { registerQuietly } from "../../core/registry.js";
@@ -625,11 +626,14 @@ register(
     options: { out: { type: "string", short: "o" }, stdout: { type: "boolean" } },
     run(ctx) {
       const ws = ctx.ws();
+      const words = ws.store.privateWords();
+      const notice = privateWordsNotice(words);
+      if (notice) ctx.stderr(notice);
       if (bool(ctx.values.stdout)) return ctx.stdout(ws.store.exportSnapshot());
       const out = str(ctx.values.out) ? path.resolve(ctx.cwd, str(ctx.values.out)!) : ws.paths.snapshot;
       if (out === ws.paths.snapshot) ws.store.writeSnapshot(out);
       else writeFileSync(out, ws.store.exportSnapshot());
-      ctx.print({ file: out }, `wrote ${out}`);
+      ctx.print({ file: out, private_words: words?.size ?? null }, `wrote ${out}`);
     },
   },
   {
@@ -660,7 +664,7 @@ register(
   {
     name: "check-snapshot",
     group: "data",
-    summary: "Lint a committed tickets.jsonl: duplicate ids and torn lines fail; expired claims warn",
+    summary: "Lint a committed tickets.jsonl: duplicate ids, torn lines and listed private words fail; expired claims warn",
     usage: "check-snapshot [<file>]",
     run(ctx) {
       const file = path.resolve(ctx.cwd, ctx.positionals[0] ?? path.join(".agent-flow", "tickets.jsonl"));
@@ -670,14 +674,19 @@ register(
       } catch {
         throw new FlowError("NOT_FOUND", `no snapshot at ${file}`);
       }
-      const res = checkSnapshot(text, Date.now());
+      const words = loadPrivateWords(resolveRoot(ctx.cwd));
+      const notice = privateWordsNotice(words);
+      if (notice) ctx.stderr(notice);
+      const shown = words?.scrub(file) ?? file;
+      const res = checkSnapshot(text, Date.now(), words);
       const row = (i: { line: number; id?: string; kind: string; detail: string }) => `  line ${i.line}${i.id ? ` ${i.id}` : ""}: ${i.kind} (${i.detail})`;
-      ctx.print({ file, ...res }, () =>
+      ctx.print({ file: shown, private_words: words?.size ?? null, ...res }, () =>
         [
-          res.errors.length ? `${file}: ${res.errors.length} problem(s)` : `${file}: OK, ${res.tickets} ticket(s)`,
+          res.errors.length ? `${shown}: ${res.errors.length} problem(s)` : `${shown}: OK, ${res.tickets} ticket(s)`,
           ...res.errors.map(row),
           ...(res.warnings.length ? ["warnings:", ...res.warnings.map(row)] : []),
           ...(res.errors.some((i) => i.kind === "duplicate_id") ? ["fix: agent-flow import && agent-flow export  (higher version wins)"] : []),
+          ...(res.errors.some((i) => i.kind === "private_word") ? ["fix: agent-flow export  (replaces the listed words; don't commit the file before this check passes)"] : []),
         ].join("\n"),
       );
       return res.errors.length ? 1 : 0;

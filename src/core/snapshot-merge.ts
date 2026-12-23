@@ -83,7 +83,12 @@ export interface SnapshotMerge {
 export function mergeSnapshot(
   rows: SnapshotRow[],
   fileText: string,
-  opts: { removed: (id: string) => RemovedTicket | undefined; check: (record: Record<string, unknown>) => void },
+  opts: {
+    removed: (id: string) => RemovedTicket | undefined;
+    check: (record: Record<string, unknown>) => void;
+    /** The line to write for a kept row, when it is not the one in the file. */
+    clean?: (record: Record<string, unknown>) => string | null;
+  },
 ): SnapshotMerge {
   const merged = new Map(rows.map((r) => [r.id, r]));
   const kept = new Set<string>();
@@ -109,7 +114,7 @@ export function mergeSnapshot(
     }
     opts.check(record);
     if (!Number.isInteger(state.version)) throw new FlowError("INVALID_ARGUMENT", `snapshot ticket ${id}: version is not a whole number`);
-    merged.set(id, { id, line, state });
+    merged.set(id, { id, line: opts.clean?.(record) ?? line, state });
     kept.add(id);
   });
   // Plain code-unit order, which is how SQLite sorts the ids.

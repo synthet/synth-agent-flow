@@ -1,3 +1,5 @@
+import { findInRow, type PrivateWords } from "./private-words.js";
+
 /**
  * Read-only lint for a committed `tickets.jsonl` snapshot. No database is opened.
  *
@@ -6,7 +8,7 @@
  * `version` wins, then the newer `updated_at`) but the committed file stays wrong until the next export, so CI should catch it.
  */
 
-export type SnapshotIssueKind = "torn_line" | "duplicate_id" | "expired_lease";
+export type SnapshotIssueKind = "torn_line" | "duplicate_id" | "expired_lease" | "private_word";
 
 export interface SnapshotIssue {
   line: number;
@@ -17,7 +19,7 @@ export interface SnapshotIssue {
 
 export interface SnapshotCheck {
   tickets: number;
-  /** Duplicate ids and torn lines: the file is wrong. */
+  /** Duplicate ids and torn lines: the file is wrong. A private word: it must not be committed. */
   errors: SnapshotIssue[];
   /** Committed claims whose lease has run out: stale state worth a `reap`. */
   warnings: SnapshotIssue[];
@@ -25,9 +27,14 @@ export interface SnapshotCheck {
 
 const HELD = new Set(["claimed", "in_progress"]);
 
-export function checkSnapshot(text: string, now: number): SnapshotCheck {
+/** `words` is the private word list, when one is configured. No detail prints a word, only its label. */
+export function checkSnapshot(text: string, now: number, words: PrivateWords | null = null): SnapshotCheck {
   const result: SnapshotCheck = { tickets: 0, errors: [], warnings: [] };
   const firstLine = new Map<string, number>();
+  const checkRaw = (raw: string, line: number) => {
+    const labels = words?.find(raw) ?? [];
+    if (labels.length) result.errors.push({ line, kind: "private_word", detail: `holds ${labels.join(", ")}` });
+  };
   text.split(/\r?\n/).forEach((raw, index) => {
     const line = index + 1;
     if (!raw.trim()) return;
@@ -36,19 +43,26 @@ export function checkSnapshot(text: string, now: number): SnapshotCheck {
       ticket = JSON.parse(raw) as typeof ticket;
     } catch {
       result.errors.push({ line, kind: "torn_line", detail: "not valid JSON" });
+      checkRaw(raw, line);
       return;
     }
     if (typeof ticket?.id !== "string" || !ticket.id) {
       result.errors.push({ line, kind: "torn_line", detail: "no ticket id" });
+      checkRaw(raw, line);
       return;
     }
-    const id = ticket.id;
-    const seen = firstLine.get(id);
+    const id = words?.scrub(ticket.id) ?? ticket.id;
+    const hits = words ? findInRow(ticket, words) : [];
+    if (hits.length) {
+      const some = hits.slice(0, 5).map((h) => `${h.at}: ${h.labels.join(", ")}${h.isId ? " (export can't replace an id)" : ""}`);
+      result.errors.push({ line, id, kind: "private_word", detail: some.join("; ") + (hits.length > 5 ? `; and ${hits.length - 5} more` : "") });
+    }
+    const seen = firstLine.get(ticket.id);
     if (seen !== undefined) {
       result.errors.push({ line, id, kind: "duplicate_id", detail: `also on line ${seen}` });
       return;
     }
-    firstLine.set(id, line);
+    firstLine.set(ticket.id, line);
     result.tickets += 1;
     const lease = typeof ticket.lease_until === "string" ? Date.parse(ticket.lease_until) : Number.NaN;
     if (HELD.has(String(ticket.status)) && lease < now) {

@@ -120,7 +120,7 @@ const SYNTAX = /[\^$\\.*+?()[\]{}|/]/;
  * Escape `s` for a `u`-flag regex. With `noCase`, letters become `[aA]` classes: Windows paths ignore case, but
  * the `i` flag would also make `\p{Lu}` in the path tail match lower-case prose.
  */
-function literal(s: string, noCase: boolean): string {
+export function literal(s: string, noCase: boolean): string {
   return [...s]
     .map((ch) => {
       const lo = ch.toLowerCase();

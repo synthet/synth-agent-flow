@@ -472,7 +472,7 @@ export function applyPlan(store: FlowStore, plan: ImportPlan, actor: string, opt
     const existing: Ticket[] = [];
     for (const t of plan.tasks) {
       const key = `${rel}#${t.key}`;
-      const before = store.db.prepare("SELECT id FROM tickets WHERE external_key = ?").get(key) as { id: string } | undefined;
+      const before = store.idByExternalKey(key);
       const ticket = store.create(
         {
           title: t.title,
