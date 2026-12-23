@@ -410,9 +410,12 @@ function stop(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResu
   if (blocks > loopMaxBlocks(loop)) return finish("continuation budget exhausted");
   writeLoop(ws, { ...loop, blocks, last_seq: lastSeq });
 
-  if (current && ["claimed", "in_progress"].includes(current.status)) {
+  // Finish what this session holds before new work. The branch's ticket can be in review already while a rejected or
+  // unblocked one came back, and loopTicketsDone leaves that one out of the count.
+  const held = mine.find((t) => t.id === current?.id) ?? mine[0];
+  if (held) {
     return block(
-      `Loop: ${current.id} is still ${current.status}. Finish it with the task:complete skill (verify every AC with evidence, ` +
+      `Loop: ${held.id} is still ${held.status}. Finish it with the task:complete skill (verify every AC with evidence, ` +
         `run DoD, handoff note, submit), or block it with a reason if you cannot proceed. Tickets done this loop: ${submitted}/${loop.max_tickets}.`,
     );
   }
