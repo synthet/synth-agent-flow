@@ -345,9 +345,13 @@ describe("snapshot import precedence", () => {
     expect(res.skipped).toBe(1);
     expect(res.conflicts).toEqual([{ id, kept: { status: "done", version: 5 }, incoming: { status: "ready", version: 9 } }]);
     expect(store.get(id).status).toBe("done");
+    // The import changed nothing else, and the event still records it.
+    const recorded = () => store.events({}).filter((e) => e.action === "snapshot.imported" && e.payload.conflicts);
+    expect(recorded().map((e) => e.payload)).toEqual([{ inserted: 0, updated: 0, skipped: 1, conflicts: res.conflicts }]);
     // An older open copy is just stale: skipped without a conflict.
     const stale = store.importSnapshot(row(base, { status: "claimed", version: 3, updated_at: "2026-12-08T00:00:00.000Z" }), "system:test");
     expect(stale).toEqual({ inserted: 0, updated: 0, skipped: 1, conflicts: [], takeovers: [], pending_links: [], restored_links: [] });
+    expect(recorded()).toHaveLength(1);
     // A cancelled ticket is closed too.
     store.importSnapshot(row(base, { status: "cancelled", version: 6, updated_at: "2026-12-09T12:00:00.000Z" }), "system:test");
     expect(store.get(id).status).toBe("cancelled");

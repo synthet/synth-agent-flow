@@ -75,6 +75,14 @@ export interface ImportResult {
 function askUserStep(args: string): string {
   return `ask the user in this session: flow_human_action ${args} shows them an approval dialog (Accept approves); don't send them to another shell`;
 }
+/** The first five of `items`, and how many more there are. */
+function some(items: string[]): string {
+  return items.length > 5 ? `${items.slice(0, 5).join(", ")} and ${items.length - 5} more` : items.join(", ");
+}
+function conflictNotice(name: string, conflicts: ImportConflict[]): string {
+  const rows = conflicts.map((c) => `${c.id} ${c.kept.status} v${c.kept.version} over ${c.incoming.status} v${c.incoming.version}`);
+  return rows.length ? `agent-flow: ${name}: kept ${some(rows)}; check which is right\n` : "";
+}
 /** Label set when a ticket escalates after maxAttempts rejections; dropped when the ticket closes. */
 export const NEEDS_HUMAN = "needs-human";
 const OPEN_STATUSES: Status[] = STATUSES.filter((s) => !CLOSED.includes(s));
@@ -199,6 +207,8 @@ export class FlowStore {
   private dirty = false;
   private exportPending = false;
   private lastNotice = "";
+  /** The conflicts the last snapshot write named on stderr. */
+  private lastConflicts = "";
 
   constructor(db: DatabaseSync, opts: StoreOptions) {
     this.db = db;
@@ -1611,16 +1621,22 @@ export class FlowStore {
    * process names them once, not on every write. A conflict is always named: the row that lost is gone from the file.
    */
   private reportMerge(name: string, { kept, conflicts }: SnapshotMerge): void {
-    const some = (items: string[]) => (items.length > 5 ? `${items.slice(0, 5).join(", ")} and ${items.length - 5} more` : items.join(", "));
     const notice = kept.length
       ? `agent-flow: ${name} has ${kept.length} ticket(s) that this database lacks or has an older copy of; kept in the file: ${some(kept)}. Run agent-flow import\n`
       : "";
     if (notice && notice !== this.lastNotice) process.stderr.write(notice);
     this.lastNotice = notice;
-    if (conflicts.length) {
-      const rows = conflicts.map((c) => `${c.id} ${c.kept.status} v${c.kept.version} over ${c.incoming.status} v${c.incoming.version}`);
-      process.stderr.write(`agent-flow: ${name}: kept ${some(rows)}; check which is right\n`);
-    }
+    this.lastConflicts = conflictNotice(name, conflicts);
+    if (this.lastConflicts) process.stderr.write(this.lastConflicts);
+  }
+
+  /**
+   * Say on stderr which rows of `name` an import did not apply, for an import whose caller has nobody to show the result
+   * to. With `autoExport` the write after the import has usually said the same already; then this is silent.
+   */
+  reportConflicts(name: string, conflicts: ImportConflict[]): void {
+    const notice = conflictNotice(name, conflicts);
+    if (notice && notice !== this.lastConflicts) process.stderr.write(notice);
   }
 
   /**
@@ -1653,7 +1669,7 @@ export class FlowStore {
    * import that brings that ticket restores it, also when the linking ticket's own row is skipped or missing then.
    * Keys, branches and the like that differ from the local copy only by replaced private words keep the local text. When
    * the snapshot has such words and the list can't be used, nothing is imported: the local text would be overwritten.
-   * Returns counts and those lists.
+   * Returns counts and those lists; the `snapshot.imported` event records them too.
    */
   importSnapshot(text: string, actor: string): ImportResult {
     const records = text
@@ -1794,11 +1810,12 @@ export class FlowStore {
       // A link that came with its own ticket in this import was never lost, so only older ones count as restored.
       const restored_links = resolved.filter((l) => !written.has(l.from));
       const taken = [...takeovers.values()];
-      if (inserted || updated || restored_links.length) {
+      if (inserted || updated || conflicts.length || restored_links.length) {
         this.emit("snapshot.imported", actor, null, {
           inserted,
           updated,
           skipped,
+          ...(conflicts.length ? { conflicts } : {}),
           ...(taken.length ? { takeovers: taken } : {}),
           // Which copy was removed, so that an older row in a file does not bring the ticket back.
           ...(removedCopies.size ? { removed_copies: [...removedCopies.values()] } : {}),

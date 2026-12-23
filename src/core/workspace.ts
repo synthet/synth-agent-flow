@@ -43,7 +43,8 @@ function openPaths(paths: FlowPaths, requireInit: boolean): Workspace {
   const fresh = !existsSync(paths.db);
   const store = FlowStore.open(paths.db, { config, snapshotPath: paths.snapshot, privateWords: () => loadPrivateWords(root) });
   if (fresh && existsSync(paths.snapshot)) {
-    store.importSnapshot(readFileSync(paths.snapshot, "utf8"), "system:bootstrap");
+    const { conflicts } = store.importSnapshot(readFileSync(paths.snapshot, "utf8"), "system:bootstrap");
+    store.reportConflicts(path.basename(paths.snapshot), conflicts);
   }
   return { paths, config, store, close: () => store.close() };
 }
