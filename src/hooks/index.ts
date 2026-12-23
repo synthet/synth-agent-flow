@@ -93,6 +93,15 @@ export function readLoop(ws: Workspace): LoopState | null {
   }
 }
 
+/**
+ * The loop that drives `actor`. One that a session armed drives only that session: any other in the project is neither told
+ * to continue it nor able to halt it. One that a human armed names no session and drives them all.
+ */
+function loopFor(ws: Workspace, actor: string): LoopState | null {
+  const loop = readLoop(ws);
+  return loop?.actor && loop.actor !== actor ? null : loop;
+}
+
 export function writeLoop(ws: Workspace, state: LoopState): void {
   writeFileSync(ws.paths.loopFile, `${JSON.stringify(state, null, 2)}\n`);
 }
@@ -167,7 +176,7 @@ function sessionStart(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): 
       reason: input.source ?? "startup",
     });
   }
-  const loop = readLoop(ws);
+  const loop = loopFor(ws, actor);
   const res = primeContext(ws.store, { branch, actor, ticketId: bound?.id, label: loop?.active ? loop.label : null, maxChars: 7000 });
   // Only Claude Code gives later shell commands the actor (CLAUDE_ENV_FILE). Elsewhere the CLI would act as the user.
   const cliActor =
@@ -381,7 +390,7 @@ function isInterrupted(resp: unknown): boolean {
 function stop(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResult {
   const cwd = input.cwd ?? process.cwd();
   const actor = hookActor(input, env);
-  const loop = readLoop(ws);
+  const loop = loopFor(ws, actor);
   const block = (reason: string) => json({ decision: "block", reason });
   const mine = ws.store.list({ owner: actor, status: ["claimed", "in_progress"] });
   const current = boundTicket(ws, cwd, actor) ?? mine[0] ?? null;
@@ -432,8 +441,8 @@ function stop(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResu
   );
 }
 
-function stopFailure(ws: Workspace, input: HookInput): HookResult {
-  const loop = readLoop(ws);
+function stopFailure(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResult {
+  const loop = loopFor(ws, hookActor(input, env));
   if (loop?.active) {
     const why = typeof input.error === "string" ? input.error : (input.error_type ?? "api failure");
     writeLoop(ws, { ...loop, active: false, halted: `StopFailure: ${why}` });
@@ -505,7 +514,7 @@ export async function runHook(event: string, stdin: string, env: NodeJS.ProcessE
       case "stop":
         return stop(ws, input, env);
       case "stop-failure":
-        return stopFailure(ws, input);
+        return stopFailure(ws, input, env);
       case "task-completed":
         return await taskCompleted(ws, input);
       case "pre-compact":
