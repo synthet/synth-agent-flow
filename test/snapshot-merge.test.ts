@@ -302,6 +302,57 @@ describe("writing the snapshot merges with the file on disk", () => {
     });
   });
 
+  // af-a59u7: a union merge leaves both versions of a ticket in the file, and a new clone builds its database from it.
+  describe("the import that builds a missing database", () => {
+    /** A clone without a database, whose file has a done and a newer open row of one ticket. */
+    function clone(opts: { autoExport: boolean; conflict?: boolean }) {
+      const { dir, file } = project();
+      const flow = path.dirname(file);
+      for (const f of readdirSync(flow).filter((n) => n.startsWith("flow.db"))) rmSync(path.join(flow, f));
+      const cfg = path.join(flow, "config.json");
+      writeFileSync(cfg, JSON.stringify({ ...JSON.parse(readFileSync(cfg, "utf8")), autoExport: opts.autoExport }));
+      const done = peerRow({ status: "done", version: 5, updated_at: "2026-12-09T10:00:00.000Z" });
+      const open = { ...done, status: "ready", version: 9, updated_at: "2026-12-09T11:00:00.000Z" };
+      writeFileSync(file, lines(opts.conflict === false ? [done] : [done, open]));
+      stderr.length = 0;
+      return { dir, id: done.id };
+    }
+
+    it.each([true, false])("names a conflict once on stderr and records it in the event (autoExport %s)", (autoExport) => {
+      const { dir, id } = clone({ autoExport });
+      const ws = openWorkspace(dir);
+      expect(ws.store.get(id).status).toBe("done");
+      const said = stderr.join("");
+      expect(said).toContain(`${id} done v5 over ready v9`);
+      expect(said.split(id)).toHaveLength(2);
+      const imported = ws.store.events({}).filter((e) => e.action === "snapshot.imported");
+      expect(imported).toHaveLength(1);
+      expect(imported[0].payload.conflicts).toEqual([{ id, kept: { status: "done", version: 5 }, incoming: { status: "ready", version: 9 } }]);
+      ws.close();
+      stderr.length = 0;
+      openWorkspace(dir).close();
+      expect(stderr).toEqual([]);
+    });
+
+    it.each([true, false])("says nothing without a conflict (autoExport %s)", (autoExport) => {
+      const { dir } = clone({ autoExport, conflict: false });
+      const ws = openWorkspace(dir);
+      expect(stderr).toEqual([]);
+      expect(ws.store.events({}).find((e) => e.action === "snapshot.imported")!.payload).not.toHaveProperty("conflicts");
+      ws.close();
+    });
+
+    it("still names it when the export after the import fails", () => {
+      const { dir, id } = clone({ autoExport: true });
+      vi.spyOn(FlowStore.prototype, "writeSnapshot").mockImplementation(() => {
+        throw new Error("disk full");
+      });
+      openWorkspace(dir).close();
+      expect(stderr.join("")).toContain("disk full");
+      expect(stderr.join("")).toContain(`${id} done v5 over ready v9`);
+    });
+  });
+
   describe("two processes", () => {
     it("no other process can commit between reading the database and replacing the file", () => {
       const t = tracker();
