@@ -23,7 +23,11 @@ This follows the synthet-code-framework `autonomous-run-contract`. State it to t
   - a StopFailure (rate limit, billing, …),
   - no progress since the last continuation,
   - a ticket goes `blocked`, or `needs-human` comes up.
-  Stopping is not handing off to a terminal. For `needs-human`, ask the user in this session with `flow_human_action {id, action: "unblock", reason}` (the reason names the escalation); if they accept, run `agent-flow loop resume`, which arms the same run again with the budget it has left (not `loop start`, which gives a full new one). If `.agent-flow/STOP` exists and you did not create it, the user stopped the loop: don't resume it unless they say so, because `loop resume` deletes that file. When `loop resume` says no budget is left, report and stop: only the user gives a new budget. `loop run` has no resume: start it again with `--max` lowered by every ticket that run claimed, the escalated one included, and stop if that leaves 0. It takes only `ready` tickets, so it reaches the unblocked one after its lease has expired. If they decline or don't answer, report the blocker and stop.
+  Stopping is not handing off to a terminal. For `needs-human`, ask the user in this session with `flow_human_action {id, action: "unblock", reason}` (the reason names the escalation). If they decline or don't answer, report the blocker and stop; if they accept, run `agent-flow loop resume`, which arms the same run again with the budget it has left (not `loop start`, which gives a full new one).
+  - **The user stopped the loop** (`.agent-flow/STOP` exists and you did not create it): don't resume it unless they say so, because `loop resume` deletes that file.
+  - **No budget left:** report and stop. Only the user gives a new budget.
+  - **`loop resume` is a usage error:** the installed CLI is older than this skill. Report that and stop; don't fall back to `loop start`.
+  - **`loop run` has no resume.** It takes only `ready` tickets, so wait until the unblocked ticket's lease has expired (`lease_until` in `agent-flow show <id> --json`), or it can end with "ready queue empty". Then start it with `--max` lowered by every ticket the earlier run claimed, the escalated one included. If that leaves 0, don't start it: report that the ticket is unblocked but unfinished.
 - **Revert rule:** never leave red work. Release with a reason, or block, instead.
 - **Human gates:** PR merges, and anything destructive.
 

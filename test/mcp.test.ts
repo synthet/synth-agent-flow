@@ -49,7 +49,7 @@ describe("mcp actor identity", () => {
     noSession();
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "abcdef123456789");
     const { call } = await connect(null);
-    expect((await call("flow_create", { title: "session actor" })).data.created_by).toBe("claude:abcdef123456");
+    expect((await call("flow_create", { title: "session actor" })).data.created_by).toBe("claude:abcdef12"); // the id the hooks use
   });
 
   it("lets an explicit --actor or AGENT_FLOW_ACTOR decide, including a human", async () => {
