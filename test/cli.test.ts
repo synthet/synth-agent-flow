@@ -221,6 +221,27 @@ describe("cli", () => {
     expect(json.blocked_by).toEqual([]);
   });
 
+  it("loop resume says which session goes on when someone else resumes the loop", async () => {
+    const dir = repo();
+    await af(dir, ["init"]);
+    const resume = async (actor: string) => {
+      await af(dir, ["loop", "stop"], actor);
+      return (await af(dir, ["loop", "resume"], actor)).stdout;
+    };
+    await af(dir, ["loop", "start", "--max", "2"], "claude:aaaaaaaa");
+    const byHuman = await resume("human:test");
+    expect(byHuman).toContain("loop resumed: 0/2 ticket(s) done");
+    expect(byHuman).toMatch(/Only claude:aaaaaaaa, the session that armed it, goes on\. If that session is gone.*agent-flow loop start --max <N>/);
+    // No hint for the session itself, nor for a loop a human armed, which drives every session.
+    expect(await resume("claude:aaaaaaaa")).not.toContain("the session that armed it");
+    await af(dir, ["loop", "start", "--max", "2"], "human:test");
+    for (const actor of ["human:test", "claude:aaaaaaaa"]) {
+      const text = await resume(actor);
+      expect(text).toContain("loop resumed: 0/2");
+      expect(text).not.toContain("the session that armed it");
+    }
+  });
+
   it("wiki status and wiki export --done --no-ingest write a source per finished ticket", async () => {
     const dir = repo();
     expect((await af(dir, ["init"])).code).toBe(0);

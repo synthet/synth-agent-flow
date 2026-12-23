@@ -98,8 +98,8 @@ HTTP statuses: 400 invalid, 401 unauthorised, 403 not owner, 404 not found, 409 
 | `session-start` | `session_id, cwd, source, transcript_path` | `hookSpecificOutput.additionalContext` (ticket or queue, plus actor id); appends `export AGENT_FLOW_ACTOR=…` to `$CLAUDE_ENV_FILE` |
 | `pre-tool` | `tool_name=Bash, tool_input.command` | `permissionDecision: "deny"` + reason, or `{}` |
 | `post-tool` | `tool_name, tool_input, tool_response` | `additionalContext` when the first commit starts the ticket, or once per session when a real commit or `gh pr create` happens while you hold no ticket (`hooks.untrackedNudge`) |
-| `stop` | `stop_hook_active` | `{decision: "block", reason}` while the loop has work, or a single handoff nudge |
-| `stop-failure` | `error` | halts the loop |
+| `stop` | `stop_hook_active` | `{decision: "block", reason}` while the loop that drives this session has work, or a single handoff nudge. A loop that a session armed drives only that session; one that a human armed drives every session |
+| `stop-failure` | `error` | halts the loop that drives this session |
 | `task-completed` | — | exit 2 + stderr when the DoD fails (needs `hooks.taskCompletedDod`) |
 | `pre-compact` / `session-end` | `transcript_path, trigger/reason` | records the session pointer; flags a missing handoff on end |
 
