@@ -51,7 +51,7 @@ export function startLoop(ws: Workspace, opts: LoopOptions): LoopState {
 export function resumeLoop(ws: Workspace, actor: string): LoopState {
   const loop = readLoop(ws);
   if (!loop) throw new FlowError("NOT_FOUND", "no loop to resume", { nextSteps: ["agent-flow loop start --max <N>"] });
-  // The Stop hook counts the tickets of the session it runs in, so another agent session would get the full budget.
+  // The Stop hook drives only the session that armed the loop, so resuming it from another one would drive nobody here.
   if (loop.actor && loop.actor !== actor && actorKind(actor) === "agent") {
     throw new FlowError("NOT_OWNER", `the loop was armed by ${loop.actor}; ${actor} cannot resume it`, {
       nextSteps: ["report which session armed the loop and stop; only the user can decide on a new one, which replaces it: agent-flow loop start --max <N>"],

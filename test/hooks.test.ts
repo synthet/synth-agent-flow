@@ -437,6 +437,69 @@ describe("hooks", () => {
       ws.close();
     });
 
+    describe("armed by a session, so it drives only that one (af-22am5)", () => {
+      const OTHER_SID = "bbbbbbbb-1111-2222";
+      const OTHER = "claude:bbbbbbbb";
+      const stopOther = async (dir: string, more = {}) =>
+        JSON.parse((await hook("stop", { cwd: dir, session_id: OTHER_SID, stop_hook_active: false, ...more })).stdout);
+
+      it("another session is not told to continue it, and does not change it", async () => {
+        const { dir, ws } = armed(2);
+        const before = readFileSync(ws.paths.loopFile, "utf8");
+        expect(await stopOther(dir)).toEqual({});
+        expect(await stopOther(dir, { stop_hook_active: true })).toEqual({});
+        writeFileSync(ws.paths.stopFile, "");
+        expect(await stopOther(dir)).toEqual({});
+        expect(readFileSync(ws.paths.loopFile, "utf8")).toBe(before);
+        ws.close();
+      });
+
+      it("another session still gets the handoff nudge for the ticket it holds", async () => {
+        const { dir, ws } = armed(2);
+        const id = ws.store.create({ title: "Held by the other", status: "ready" }, "human:x").id;
+        claimTicket(ws, id, OTHER);
+        const { reason } = await stopOther(dir);
+        expect(reason).toMatch(new RegExp(`^You still hold ${id} .*no handoff note`));
+        expect(reason).not.toContain("Loop:");
+        ws.close();
+      });
+
+      it("a StopFailure halts it only in the session that armed it", async () => {
+        const { dir, ws } = armed(2);
+        await hook("stop-failure", { cwd: dir, session_id: OTHER_SID, error: "rate_limit" });
+        expect(readLoop(ws)).toMatchObject({ active: true });
+        await hook("stop-failure", { cwd: dir, session_id: SID, error: "rate_limit" });
+        expect(readLoop(ws)).toMatchObject({ active: false, halted: "StopFailure: rate_limit" });
+        ws.close();
+      });
+
+      it("a session whose loop was replaced may stop, and the new one drives the session that armed it", async () => {
+        const { dir, ws } = armed(2);
+        startLoop(ws, { max: 1, label: "agent-ok", actor: OTHER });
+        expect((await stop(dir)).stdout).toBe("{}");
+        expect((await stopOther(dir)).reason).toContain("Loop: 0/1 tickets done");
+        ws.close();
+      });
+
+      it("only the session that armed it hears at its start that the loop is active", async () => {
+        const { dir, ws } = armed(2);
+        const start = async (sid: string) => (await hook("session-start", { cwd: dir, session_id: sid, source: "compact" })).stdout;
+        expect(await start(SID)).toContain("Autonomous loop is ACTIVE");
+        expect(await start(OTHER_SID)).not.toContain("Autonomous loop is ACTIVE");
+        ws.close();
+      });
+
+      it("one a human armed still drives every session", async () => {
+        const { dir, ws } = armed(2);
+        startLoop(ws, { max: 2, label: "agent-ok" });
+        expect(JSON.parse((await stop(dir)).stdout).reason).toContain("Loop: 0/2");
+        expect((await stopOther(dir)).reason).toContain("Loop: 0/2");
+        await hook("stop-failure", { cwd: dir, session_id: OTHER_SID, error: "rate_limit" });
+        expect(readLoop(ws)).toMatchObject({ active: false });
+        ws.close();
+      });
+    });
+
     describe("armed by a human, so it names no session (af-l6fpw)", () => {
       const OTHER = "bbbbbbbb-1111-2222";
       const byHuman = (max: number) => {
@@ -556,7 +619,7 @@ describe("hooks", () => {
       expect(() => resumeLoop(ws, ACTOR)).toThrow(/no loop to resume/);
       startLoop(ws, { max: 2, label: null, actor: "claude:other" });
       stopLoop(ws, "claude:other");
-      // The Stop hook counts the tickets of the session it runs in, so another one would start from zero.
+      // The Stop hook drives only the session that armed the loop.
       expect(() => resumeLoop(ws, ACTOR)).toThrow(/claude:other/);
       expect(readLoop(ws)?.active).toBe(false);
       expect(existsSync(ws.paths.stopFile)).toBe(true);
