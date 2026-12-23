@@ -8,7 +8,8 @@ import { openDatabase } from "./db.js";
 import { FlowError } from "./errors.js";
 import { renameWithRetry } from "./fsutil.js";
 import { newTicketId } from "./ids.js";
-import { scrubMachinePaths, scrubNullable } from "./redact.js";
+import { PLACEHOLDER_PREFIX, scrubRow, type PrivateWords } from "./private-words.js";
+import { scrubMachinePaths } from "./redact.js";
 import { isBranchName, token } from "./render.js";
 import { compareCopies, mergeSnapshot, recordState, type ImportConflict, type RemovedTicket, type SnapshotMerge, type SnapshotRow } from "./snapshot-merge.js";
 import { RULES, canTransition, type Action } from "./states.js";
@@ -82,6 +83,8 @@ export interface StoreOptions {
   config: FlowConfig;
   /** Where `tickets.jsonl` is written when `config.autoExport` is on. */
   snapshotPath?: string | null;
+  /** The private word list, read at each use (see `private-words.ts`). It throws when a configured list can't be used. */
+  privateWords?: () => PrivateWords | null;
   now?: () => number;
   /** This host's identity for the `claims.home` guard. Read at claim time; defaults to `currentHost()`. */
   host?: () => string;
@@ -186,6 +189,8 @@ export class FlowStore {
   readonly db: DatabaseSync;
   readonly config: FlowConfig;
   private readonly snapshotPath: string | null;
+  /** For what gets written: throws when a configured list can't be used, so no private name goes out. */
+  readonly privateWords: () => PrivateWords | null;
   private readonly now: () => number;
   private readonly host: () => string;
   private readonly listeners = new Set<EventListener>();
@@ -199,6 +204,7 @@ export class FlowStore {
     this.db = db;
     this.config = opts.config;
     this.snapshotPath = opts.snapshotPath ?? null;
+    this.privateWords = opts.privateWords ?? (() => null);
     this.now = opts.now ?? Date.now;
     this.host = opts.host ?? (() => currentHost());
   }
@@ -573,6 +579,16 @@ export class FlowStore {
 
   // ───────────────────────────────── writes ─────────────────────────────────
 
+  /**
+   * The ticket with this `external_key`. An import may have brought the key with its private words replaced. Then the list
+   * is needed to recognise it, and a list that can't be used throws: guessing would create the ticket a second time.
+   */
+  idByExternalKey(key: string): string | null {
+    const find = (k: string) => (this.db.prepare("SELECT id FROM tickets WHERE external_key = ?").get(k) as { id: string } | undefined)?.id ?? null;
+    const replaced = () => this.db.prepare("SELECT 1 FROM tickets WHERE instr(external_key, ?) > 0 LIMIT 1").get(PLACEHOLDER_PREFIX);
+    return find(key) ?? (replaced() ? find(this.privateWords()?.scrub(key) ?? key) : null);
+  }
+
   create(input: CreateTicketInput, actor: string): Ticket {
     const title = input.title?.trim();
     if (!title) throw new FlowError("INVALID_ARGUMENT", "title is required");
@@ -581,10 +597,8 @@ export class FlowStore {
     checkEnum("lane", input.lane, LANES);
     return this.tx(() => {
       if (input.external_key) {
-        const existing = this.db.prepare("SELECT id FROM tickets WHERE external_key = ?").get(input.external_key) as
-          | { id: string }
-          | undefined;
-        if (existing) return this.get(existing.id);
+        const existing = this.idByExternalKey(input.external_key);
+        if (existing) return this.get(existing);
       }
       let id = input.id !== undefined ? checkId("ticket id", input.id) : newTicketId(this.config.prefix);
       if (input.id && this.exists(input.id)) throw new FlowError("INVALID_ARGUMENT", `ticket ${input.id} already exists`);
@@ -1479,13 +1493,17 @@ export class FlowStore {
    * Deterministic JSONL: one ticket per line, sorted by id, canonical key order.
    * Free text (title, body, block reasons, AC text and evidence, comments) is scrubbed of machine paths,
    * because the file is committed; the database keeps the original. Structured fields such as
-   * `external_key` and `spec_ref` are left alone so re-imports stay idempotent.
+   * `external_key` and `spec_ref` keep their paths so re-imports stay idempotent. Words on the private list are
+   * replaced in every text field, those included; `idByExternalKey` and `importSnapshot` match the replaced form.
    */
   exportSnapshot(): string {
-    return this.snapshotRows().map((r) => `${r.line}\n`).join("");
+    return this.snapshotRows(this.privateWords()).map((r) => `${r.line}\n`).join("");
   }
 
-  private snapshotRows(): SnapshotRow[] {
+  private snapshotRows(words: PrivateWords | null): SnapshotRow[] {
+    const keys = new Map<string, string>();
+    const scrubText = (text: string) => words?.scrubWithPaths(text) ?? scrubMachinePaths(text);
+    const scrubNullable = (text: string | null) => (text === null ? null : scrubText(text));
     const ids = (this.db.prepare("SELECT id FROM tickets ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
     return ids.map((id) => {
       const d = this.detail(id, { events: 0 });
@@ -1494,17 +1512,25 @@ export class FlowStore {
         .prepare("SELECT depends_on, kind FROM deps WHERE ticket_id = ? UNION SELECT depends_on, kind FROM pending_deps WHERE ticket_id = ? ORDER BY depends_on, kind")
         .all(id, id) as Array<{ depends_on: string; kind: string }>).map((r) => ({ id: r.depends_on, kind: r.kind }));
       const { events: _e, sessions: _s, depends_on: _d, pending_deps: _pd, dependents: _x, children: _c, blocked_by: _b, ac_total: _t, ac_verified: _v, parent: _p, ...rest } = d;
-      const line = canonical({
+      const row = scrubRow({
         ...rest,
-        title: scrubMachinePaths(rest.title),
-        body: scrubMachinePaths(rest.body),
+        title: scrubText(rest.title),
+        body: scrubText(rest.body),
         blocked_reason: scrubNullable(rest.blocked_reason),
         unblock_condition: scrubNullable(rest.unblock_condition),
         deps,
-        acceptance: d.acceptance.map(({ updated_at: _u, waived_by: _w, added_by_owner: _o, ...a }) => ({ ...a, text: scrubMachinePaths(a.text), evidence: scrubNullable(a.evidence) })),
-        comments: d.comments.map(({ id: _i, ...c }) => ({ ...c, body: scrubMachinePaths(c.body) })),
-      });
-      return { id, line, state: recordState({ ...rest }) };
+        acceptance: d.acceptance.map(({ updated_at: _u, waived_by: _w, added_by_owner: _o, ...a }) => ({ ...a, text: scrubText(a.text), evidence: scrubNullable(a.evidence) })),
+        comments: d.comments.map(({ id: _i, ...c }) => ({ ...c, body: scrubText(c.body) })),
+      }, words);
+      if (row.external_key) {
+        // An import gives a key to one ticket only, so two equal keys would remove a ticket on the next PC.
+        const twin = keys.get(row.external_key);
+        if (twin) throw new FlowError("INVALID_ARGUMENT", `${words?.scrub(`${twin} and ${id}`)} have the same external_key once private words are replaced`, {
+          nextSteps: ["compare the two tickets: their keys differ only in how a listed word is written"],
+        });
+        keys.set(row.external_key, id);
+      }
+      return { id, line: canonical(row), state: recordState({ ...rest }) };
     });
   }
 
@@ -1540,11 +1566,19 @@ export class FlowStore {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     let removed: Map<string, RemovedTicket> | undefined;
+    // Outside the `try`: its message is about the file, and these two fail for other reasons.
+    const words = this.privateWords();
+    const rows = this.snapshotRows(words);
     try {
-      return mergeSnapshot(this.snapshotRows(), text, { removed: (id) => (removed ??= this.removedTickets()).get(id), check: checkRecord });
+      return mergeSnapshot(rows, text, {
+        removed: (id) => (removed ??= this.removedTickets()).get(id),
+        check: checkRecord,
+        // A row from another PC may hold a word that is only on this PC's list.
+        clean: (record) => (words?.size ? canonical(scrubRow(record, words)) : null),
+      });
     } catch (err) {
       if (!(err instanceof FlowError)) throw err;
-      throw new FlowError(err.code, `${path.basename(file)} was left as it is: ${err.message}`, {
+      throw new FlowError(err.code, `${path.basename(file)} was left as it is: ${words?.scrub(err.message) ?? err.message}`, {
         nextSteps: ["repair the file: remove conflict markers, keep every ticket line", "agent-flow import", "agent-flow export"],
       });
     }
@@ -1617,6 +1651,8 @@ export class FlowStore {
    * listed in `takeovers`, unless the ticket's own record then sets its new key (two tickets that swap keys).
    * A link to a ticket that is neither here nor in the snapshot is kept in `pending_deps` and listed in `pending_links`; the
    * import that brings that ticket restores it, also when the linking ticket's own row is skipped or missing then.
+   * Keys, branches and the like that differ from the local copy only by replaced private words keep the local text. When
+   * the snapshot has such words and the list can't be used, nothing is imported: the local text would be overwritten.
    * Returns counts and those lists.
    */
   importSnapshot(text: string, actor: string): ImportResult {
@@ -1629,6 +1665,21 @@ export class FlowStore {
     let skipped = 0;
     const conflicts: ImportConflict[] = [];
     records.forEach(checkRecord);
+    const localKeys = new Map(
+      (this.db.prepare("SELECT id, external_key FROM tickets WHERE external_key IS NOT NULL").all() as Array<{ id: string; external_key: string }>).map((t) => [t.id, t.external_key]),
+    );
+    // Only a snapshot with replaced words needs the list, and a new clone has no local text to lose.
+    const words = text.includes(PLACEHOLDER_PREFIX) && this.db.prepare("SELECT 1 FROM tickets LIMIT 1").get() ? this.privateWords() : null;
+    /** `incoming`, unless it is `local` with its private words replaced. */
+    const keepLocal = <T>(local: T, incoming: T): T => (words?.size && JSON.stringify(scrubRow(local, words)) === JSON.stringify(incoming) ? local : incoming);
+    /** The local form of an incoming key: the ticket's own key first, else the one local key it can stand for. */
+    const localKey = (id: string, incoming: string | null): string | null => {
+      if (!incoming?.includes(PLACEHOLDER_PREFIX)) return incoming;
+      const own = localKeys.get(id);
+      if (own !== undefined && keepLocal(own, incoming) === own) return own;
+      const same = [...localKeys.values()].filter((k) => keepLocal(k, incoming) === k);
+      return same.length === 1 ? same[0] : incoming;
+    };
     const inSnapshot = new Set(records.map((r) => String(r.id)));
     const takeovers = new Map<string, ImportTakeover>();
     const removedCopies = new Map<string, { id: string; version: number; updated_at: number }>();
@@ -1637,9 +1688,17 @@ export class FlowStore {
       for (const r of records) {
         const id = String(r.id);
         const updatedAt = Date.parse(String(r.updated_at));
-        const current = this.db.prepare("SELECT updated_at, version, status FROM tickets WHERE id = ?").get(id) as
-          | { updated_at: number; version: number; status: Status }
+        const current = this.db.prepare("SELECT updated_at, version, status, owner, branch, spec_ref, pr_url, labels, scope_paths FROM tickets WHERE id = ?").get(id) as
+          | ({ updated_at: number; version: number; status: Status; labels: string; scope_paths: string } & Record<"owner" | "branch" | "spec_ref" | "pr_url", string | null>)
           | undefined;
+        const text = (field: "owner" | "branch" | "spec_ref" | "pr_url") => {
+          const incoming = (r[field] as string | null) ?? null;
+          return current ? keepLocal(current[field], incoming) : incoming;
+        };
+        const texts = (field: "labels" | "scope_paths") => {
+          const incoming = r[field] ?? [];
+          return JSON.stringify(current ? keepLocal(json<unknown>(current[field], []), incoming) : incoming);
+        };
         if (current) {
           const { version, status } = recordState(r);
           const verdict = compareCopies(current, { version, status, updated_at: updatedAt });
@@ -1658,20 +1717,20 @@ export class FlowStore {
           status: String(r.status ?? "backlog"),
           priority: String(r.priority ?? "p2"),
           lane: String(r.lane ?? "feature"),
-          labels: JSON.stringify(r.labels ?? []),
-          scope_paths: JSON.stringify(r.scope_paths ?? []),
-          owner: (r.owner as string | null) ?? null,
+          labels: texts("labels"),
+          scope_paths: texts("scope_paths"),
+          owner: text("owner"),
           lease_until: ms(r.lease_until),
           claimed_at: ms(r.claimed_at),
           attempts: Number(r.attempts ?? 0),
           rework_count: Number(r.rework_count ?? 0),
           blocked_reason: (r.blocked_reason as string | null) ?? null,
           unblock_condition: (r.unblock_condition as string | null) ?? null,
-          spec_ref: (r.spec_ref as string | null) ?? null,
-          branch: (r.branch as string | null) ?? null,
+          spec_ref: text("spec_ref"),
+          branch: text("branch"),
           github_issue: (r.github_issue as number | null) ?? null,
-          pr_url: (r.pr_url as string | null) ?? null,
-          external_key: (r.external_key as string | null) ?? null,
+          pr_url: text("pr_url"),
+          external_key: localKey(id, (r.external_key as string | null) ?? null),
           created_by: String(r.created_by ?? actor),
           created_at: ms(r.created_at) ?? this.now(),
           updated_at: updatedAt || this.now(),
