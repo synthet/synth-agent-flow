@@ -38,12 +38,12 @@ lan-1 = <an address, with or without a port>
 ```
 
 - **Export** writes `redacted-pc-1` for the first word, in every text field and also in rows another PC wrote. The database keeps the original, so the event log and its hashes don't change, and old notes are covered on the next write.
-- **Matching** ignores case and also finds a word inside a longer one. A word needs at least 3 characters.
+- **Matching** ignores case, hidden characters and the kind of hyphen or apostrophe, and also finds a word inside a longer one. A path with a listed word in it becomes `<path>` as a whole. A word needs at least 3 characters; write it without quotes, and put comments on their own line.
 - **Labels** are yours: lower-case letters, digits and `-`. A label that repeats or would contain a listed word is refused. Keep a label when you edit the list, and copy the same file to every PC that exports; otherwise their snapshots differ.
-- **`agent-flow check-snapshot`** exits 1 while a listed word is left. It names the ticket, the line and the label, never the word. A word in a ticket or criterion id is reported too, but export can't replace it. CI has no list, so run the check before you push.
-- **Refusals.** A list inside the repository or one of its worktrees, one that `AGENT_FLOW_PRIVATE_WORDS` names but that is missing, or one that can't be read: `export` and `check-snapshot` fail, and other commands do their work but leave the file as it was. Without a list, both commands say so and go on.
-- **Import** keeps the local owner, branch, key, labels and similar fields when the incoming copy differs only by replaced words. Titles, bodies and notes of a newer copy arrive with the placeholder. On a PC that never had the original, the placeholder is all there is.
-- **Limits.** Only listed words are replaced, so still read what you publish. Text already pushed stays in the history. An agent-flow version without this feature, such as a server that was not restarted, writes the names back.
+- **`agent-flow check-snapshot`** exits 1 while a listed word is left. It names the ticket, the line and the label, never the word. A word in a ticket or criterion id is reported too (`private_id`), but export can't replace it. CI has no list, so run the check before you push.
+- **Refusals.** A list inside the repository or one of its worktrees, one that `AGENT_FLOW_PRIVATE_WORDS` names but that is missing, or one that can't be read: `export` and `check-snapshot` fail, and other commands do their work but leave the file as it was. `import` then refuses a snapshot that has replaced words, because it would overwrite local text. Without a list, both commands say so and go on.
+- **Import** keeps the local owner, branch, key, labels and similar fields when the incoming copy differs only by replaced words. Titles, bodies, criteria, notes and `created_by` of a newer copy arrive with the placeholder. A PC without the list, or that never had the original, keeps the placeholder everywhere.
+- **Limits.** Only listed words are replaced, so still read what you publish. A word that is encoded (`%20`), spelled another way or split by other characters is not found. An agent-flow without the list may already have cut a name inside a path in half. Text already pushed stays in the history. An agent-flow version without this feature, such as a server that was not restarted, writes the names back.
 
 ## Concurrency
 

@@ -9,19 +9,23 @@
  * The owner picks the label because the other ways fail: a number changes when a line is added, and a hash of a short
  * name can be guessed. Copy the same file to every PC that exports, or their snapshots differ.
  *
- * A word matches anywhere, also inside a longer word, and ignores case. That can hide too much, never too little.
+ * A word matches anywhere, also inside a longer word, and ignores case, hidden characters and the kind of hyphen or
+ * apostrophe. That hides too much rather than too little.
  * No message may print a word: errors name the line of the list.
  */
 import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { LANES, PRIORITIES, STATUSES, TICKET_TYPES } from "./config.js";
 import { FlowError } from "./errors.js";
 import { FLOW_DIRNAME, git, samePath } from "./paths.js";
-import { literal } from "./redact.js";
+import { defaultHomes, literal, scrubMachinePaths } from "./redact.js";
 
 export interface PrivateWords {
   size: number;
   scrub(text: string): string;
+  /** `scrub` and `scrubMachinePaths` together. One after the other, either one could cut the other's match in half. */
+  scrubWithPaths(text: string, homes?: string[]): string;
   /** Labels of the words found in `text`. */
   find(text: string): string[];
 }
@@ -118,9 +122,11 @@ function parse(text: string, shown: string): Entry[] {
     if (!s || s.startsWith("#")) return;
     const eq = s.indexOf("=");
     const label = s.slice(0, Math.max(eq, 0)).trim();
-    const word = s.slice(eq + 1).trim();
+    const word = s.slice(eq + 1).replace(/\p{Cf}/gu, "").trim();
     if (eq < 0) throw refuse(`line ${line} is not "label = word"`, shown);
     if (!/^[a-z0-9][a-z0-9-]{0,23}$/.test(label)) throw refuse(`line ${line}: a label is 1 to 24 lower-case letters, digits or "-"`, shown);
+    if (/^(["'`]).*\1$/u.test(word)) throw refuse(`line ${line}: write the word without quotes`, shown);
+    if (/\s#/.test(word)) throw refuse(`line ${line}: a comment needs its own line`, shown);
     if ([...word.replace(/\s/g, "")].length < MIN_LENGTH) throw refuse(`line ${line}: a word needs at least ${MIN_LENGTH} characters`, shown);
     entries.push({ label, word, line });
   });
@@ -135,36 +141,86 @@ function parse(text: string, shown: string): Entry[] {
   return entries;
 }
 
-/** A word as a regex: any run of spaces, single or doubled backslashes, and composed or decomposed accents. */
+/** Characters that look alike in a name. An editor or a chat window swaps them without anybody noticing. */
+const ALIKE = [String.raw`[\-\u{2010}-\u{2015}\u{2212}\u{FE63}\u{FF0D}]`, String.raw`['\u{2018}\u{2019}\u{02BC}\u{FF07}]`];
+
+/** A word as a regex: any run of spaces, single or repeated backslashes, look-alikes, hidden characters between letters. */
 function source(word: string): string {
+  const char = (ch: string) => ALIKE.find((set) => new RegExp(set, "u").test(ch)) ?? literal(ch, false);
   const one = (w: string) =>
     w
       .split(/(\s+|\\+)/)
-      .map((part) => (/^\s+$/.test(part) ? "\\s+" : /^\\+$/.test(part) ? "\\\\+" : literal(part, false)))
-      .join("");
+      .filter(Boolean)
+      .map((part) => (/^\s+$/.test(part) ? String.raw`\s+` : /^\\+$/.test(part) ? String.raw`\\{1,8}` : [...part].map(char).join(String.raw`\p{Cf}*`)))
+      .join(String.raw`\p{Cf}*`);
   return [...new Set([word, word.normalize("NFC"), word.normalize("NFD")])].map(one).join("|");
 }
 
 function compile(entries: Entry[]): PrivateWords {
-  // Longest first, so that an address with a port, or a name that contains another, keeps its own label.
-  const sorted = [...entries].sort((a, b) => b.word.length - a.word.length);
-  const pattern = sorted.map((e) => `(${source(e.word)})`).join("|");
-  const labelOf = (groups: unknown[]) => sorted[groups.findIndex((g) => g !== undefined)].label;
+  const patterns = entries.map((e) => new RegExp(source(e.word), "giu"));
+
+  /** Every stretch of `text` that a word covers. Words that overlap make one stretch; a word within another is left out. */
+  const stretches = (text: string) => {
+    const found: Array<{ start: number; end: number; words: number[] }> = [];
+    patterns.forEach((re, i) => {
+      re.lastIndex = 0;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        found.push({ start: m.index, end: m.index + m[0].length, words: [i] });
+        re.lastIndex = m.index + 1; // the same word may overlap itself
+      }
+    });
+    found.sort((a, b) => a.start - b.start || b.end - a.end);
+    const out: typeof found = [];
+    for (const f of found) {
+      const last = out.at(-1);
+      if (!last || f.start >= last.end) out.push(f);
+      else if (f.end > last.end) {
+        last.end = f.end;
+        if (last.words.at(-1) !== f.words[0]) last.words.push(f.words[0]);
+      }
+    }
+    return out;
+  };
+  const replace = (text: string, by: (words: number[]) => string) => {
+    let out = "";
+    let at = 0;
+    for (const s of stretches(text)) {
+      out += text.slice(at, s.start) + by(s.words);
+      at = s.end;
+    }
+    return out + text.slice(at);
+  };
+  const placeholder = (words: number[]) => words.map((i) => PLACEHOLDER_PREFIX + entries[i].label).join("-");
+
   return {
     size: entries.length,
-    scrub: (text) => (pattern ? text.replace(new RegExp(pattern, "giu"), (_m, ...args) => PLACEHOLDER_PREFIX + labelOf(args.slice(0, sorted.length))) : text),
-    find: (text) => (pattern ? [...new Set([...text.matchAll(new RegExp(pattern, "giu"))].map((m) => labelOf(m.slice(1))))] : []),
+    scrub: (text) => replace(text, placeholder),
+    scrubWithPaths: (text, homes = defaultHomes()) => {
+      if (!stretches(text).length) return scrubMachinePaths(text, { homes });
+      // Stand-ins that the path patterns read as a capitalised name, so a path with a listed word in it is hidden whole.
+      let tag = "Zpw";
+      while (text.includes(tag)) tag += "q";
+      const mark = (s: string) => replace(s, (words) => `${tag}${words.map((i) => `n${i}`).join("")}x`);
+      const marked = scrubMachinePaths(mark(text), { homes: [...homes, ...homes.map(mark)] });
+      return marked.replace(new RegExp(`${tag}((?:n\\d+)+)x`, "g"), (_m, ids: string) => placeholder(ids.slice(1).split("n").map(Number)));
+    },
+    find: (text) => [...new Set(stretches(text).flatMap((s) => s.words.map((i) => entries[i].label)))],
   };
 }
 
-/** Fields whose values are the tracker's own words. A listed "review" must not break a status. */
-const VOCABULARY = new Set(["type", "status", "priority", "lane", "verdict", "kind", "created_at", "updated_at", "claimed_at", "closed_at", "lease_until"]);
+/** Fields that hold the tracker's own words. A listed "review" must not break a status. Any other value there is text. */
+const VOCABULARY_FIELDS = new Set(["type", "status", "priority", "lane", "verdict", "kind", "created_at", "updated_at", "claimed_at", "closed_at", "lease_until"]);
+const VOCABULARY = new Set<string>([
+  ...[...STATUSES, ...TICKET_TYPES, ...PRIORITIES, ...LANES],
+  ...["Verified", "Failed", "Unknown", "Waived", "note", "handoff", "review", "system", "blocks", "parent", "discovered-from"],
+]);
+const isVocabulary = (key: string, value: string) => VOCABULARY_FIELDS.has(key) && (VOCABULARY.has(value) || /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value));
 /** Other rows and commands refer to these, so export can't replace them; `check-snapshot` still reports a word in one. */
 const IDS = new Set(["id", "ac_id"]);
 
 /** Visit every text value of a snapshot row, whatever its field, so a field added later is covered too. */
 function mapText(value: unknown, visit: (text: string, at: string, isId: boolean) => string, at = "", key = ""): unknown {
-  if (typeof value === "string") return VOCABULARY.has(key) ? value : visit(value, at, IDS.has(key));
+  if (typeof value === "string") return isVocabulary(key, value) ? value : visit(value, at, IDS.has(key));
   if (Array.isArray(value)) return value.map((v, i) => mapText(v, visit, `${at}[${i}]`, key));
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapText(v, visit, at ? `${at}.${k}` : k, k)]));

@@ -99,6 +99,21 @@ describe("export replaces listed words", () => {
     expect(store.verifyAudit().ok).toBe(true);
   });
 
+  it("hides a path with a listed name whole, in every free-text field", () => {
+    const { open, file } = project();
+    useList(LIST);
+    const store = open();
+    const at = "see D:\\Clients\\Fern & Moss\\a.txt ok";
+    const t = store.create({ title: at, body: at, acceptance: [at], status: "ready" }, H);
+    store.claim(t.id, "claude:a");
+    store.verifyAcceptance(t.id, "AC-1", "Verified", at, H);
+    store.comment(t.id, "note", at, H);
+    store.transition(t.id, "block", "claude:a", { reason: at, unblockCondition: at });
+    const [row] = rowsOf(readFileSync(file, "utf8"));
+    const texts = [row.title, row.body, row.blocked_reason, row.unblock_condition, row.acceptance[0].text, row.acceptance[0].evidence, row.comments[0].body];
+    expect(texts).toEqual(texts.map(() => "see <path> ok"));
+  });
+
   it("covers notes written before the list existed, on the next write", () => {
     const { open, file } = project();
     const store = open();
@@ -140,6 +155,82 @@ describe("export replaces listed words", () => {
   });
 });
 
+describe("a listed word is never cut in half", () => {
+  const scrubber = (...words: string[]) => {
+    useList(words.map((w, i) => `w${i} = ${w}`).join("\n"));
+    return loadPrivateWords(tempDir())!;
+  };
+
+  it.each([
+    ["Fern & Moss", "Files in D:\\Clients\\Fern & Moss\\report.txt", "Files in <path>"],
+    ["Fern & Moss", "see D:/Clients/Fern & Moss/a.txt ok", "see <path> ok"],
+    ["acme gmbh", "at C:\\work\\acme gmbh\\x ok", "at <path> ok"],
+    ["O'Hollow", "at /home/O'Hollow/x ok", "at <path> ok"],
+    ["north,field", "at D:\\north,field\\x ok", "at <path> ok"],
+    ["pine(oak)", "at \\\\pine(oak)\\share\\x ok", "at <path> ok"],
+    ["Middle", "at C:\\Users\\First Middle Last\\x ok", "at <path> ok"],
+  ])("%s in a path", (word, text, expected) => {
+    expect(scrubber(word).scrubWithPaths(text, [])).toBe(expected);
+  });
+
+  it("still hides this machine's home folder when a listed word is part of it", () => {
+    const words = scrubber("fern");
+    for (const home of ["C:\\Users\\fern", "/srv/people/fern", "/opt/Fern House"]) {
+      expect(words.scrubWithPaths(`at ${home}${home.includes("\\") ? "\\" : "/"}x ok`, [home])).toBe("at <path> ok");
+    }
+  });
+
+  it("words that overlap are both replaced", () => {
+    expect(scrubber("fern-moss", "moss-oakfield").scrub("on fern-moss-oakfield now")).toBe("on redacted-w0-redacted-w1 now");
+    expect(scrubber("abab").scrub("xababab")).toBe("xredacted-w0");
+  });
+
+  it("no piece of a name is left, whatever surrounds it", () => {
+    // Made-up names whose parts are easy to find again, in every kind of path and sentence.
+    const parts = ["qualver", "Brimsk", "TOLVEN", "hyxo"];
+    const joins = [" ", "-", " & ", "'", ",", "(", ". ", "_", "\\", "/", ":", " | ", "+"];
+    const frames = ["@", "at @.", "D:\\Work\\@\\x.txt", "D:/Work/@/x.txt", "C:\\Users\\@\\x", "C:\\Users\\Some @ Body\\x", "/home/@/x", "/mnt/c/Users/@", "\\\\@\\share\\f", "\\\\srv\\@", '"D:\\Program Files\\@"', "/d/@/x", "D:\\\\Work\\\\@\\\\x", "pre@post", "https://@/x", "see D:\\x @ then", "@@"];
+    for (const join of joins) {
+      const name = parts.slice(0, 2).join(join);
+      const other = parts.slice(2).join(join);
+      const words = scrubber(name, other);
+      for (const frame of frames) {
+        for (const n of [name, name.toUpperCase(), other]) {
+          const out = words.scrubWithPaths(frame.replaceAll("@", n), ["C:\\Users\\qualver", "/home/hyxo"]);
+          expect(out.toLowerCase(), `${frame} with ${n}`).not.toMatch(/qualver|brimsk|tolven|hyxo|zpw/);
+        }
+      }
+    }
+  });
+});
+
+describe("the same name written another way", () => {
+  it.each([
+    ["a non-breaking hyphen", "fern\u{2011}moss"],
+    ["a zero-width space", "fe\u{200B}rn-moss"],
+    ["a soft hyphen", "fern-mo\u{AD}ss"],
+    ["capitals", "FERN-Moss"],
+  ])("%s", (_what, text) => {
+    useList("w = fern-moss");
+    const words = loadPrivateWords(tempDir())!;
+    expect(words.scrub(`on ${text}!`)).toBe("on redacted-w!");
+    expect(words.find(text)).toEqual(["w"]);
+  });
+
+  it("a curly apostrophe, and a hidden character in the list itself", () => {
+    useList("a = O'Hollow\nb = fern\u{200B}");
+    expect(loadPrivateWords(tempDir())!.scrub("O\u{2019}Hollow, fern")).toBe("redacted-a, redacted-b");
+  });
+
+  it("stays fast on long text", () => {
+    useList("a = \\\\fern\\moss\nb = Fern & Moss");
+    const words = loadPrivateWords(tempDir())!;
+    const start = Date.now();
+    for (const text of ["\\".repeat(50_000), "Fern ".repeat(10_000), "fern & ".repeat(10_000), " ".repeat(50_000)]) words.scrubWithPaths(text);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+});
+
 describe("placeholders are stable and reveal nothing (AC-2)", () => {
   it("keeps external keys apart that differ only in listed words, and links survive a fresh import", () => {
     const { open } = project();
@@ -173,6 +264,8 @@ describe("placeholders are stable and reveal nothing (AC-2)", () => {
     ["a word inside the placeholder prefix", "a = redact", 1],
     ["a word that is too short", "a = pc", 1],
     ["a line without a label", "HOLLOWPINE", 1],
+    ["a word in quotes", 'a = "hollowpine"', 1],
+    ["a comment behind a word", "a = hollowpine # laptop", 1],
     ["a label that is not plain", "PC 1 = hollowpine", 1],
   ])("refuses %s, naming the line but not the word", (_what, list, line) => {
     useList(list);
@@ -214,6 +307,50 @@ describe("a snapshot with replaced words comes back in", () => {
     expect(store.list({ includeClosed: true })).toHaveLength(1);
   });
 
+  it("keeps both tickets when their keys differ only in the case of a listed word", () => {
+    for (const swap of [false, true]) {
+      vi.stubEnv("AGENT_FLOW_PRIVATE_WORDS", "off");
+      const store = project().open();
+      const peer = project().open();
+      const [k1, k2] = swap ? ["x/hollowpine#1", "x/HOLLOWPINE#1"] : ["x/HOLLOWPINE#1", "x/hollowpine#1"];
+      const a = peer.create({ title: "a", external_key: k1 }, H);
+      store.importSnapshot(peer.exportSnapshot(), "system:test");
+      const b = store.create({ title: "b", external_key: k2 }, H);
+      peer.update(a.id, { title: "a, newer" }, H);
+      useList(LIST);
+      expect(store.importSnapshot(peer.exportSnapshot(), "system:test")).toMatchObject({ updated: 1, takeovers: [] });
+      expect(store.get(a.id)).toMatchObject({ title: "a, newer", external_key: k1 });
+      expect(store.get(b.id).external_key).toBe(k2);
+    }
+  });
+
+  it("does not guess when an incoming key could be either of two local ones", () => {
+    const store = project().open();
+    const mine = [store.create({ title: "a", external_key: "x/HOLLOWPINE#1" }, H), store.create({ title: "b", external_key: "x/hollowpine#1" }, H)];
+    useList(LIST);
+    const peer = project().open();
+    peer.create({ title: "c", external_key: "x/HollowPine#1" }, H);
+    expect(store.importSnapshot(peer.exportSnapshot(), "system:test")).toMatchObject({ inserted: 1, takeovers: [] });
+    expect(mine.map((t) => store.get(t.id).external_key)).toEqual(["x/HOLLOWPINE#1", "x/hollowpine#1"]);
+  });
+
+  it("imports nothing when the list can't be used and the snapshot has replaced words", () => {
+    useList(LIST);
+    const store = project().open();
+    const peer = project().open();
+    const t = store.create({ title: "t", external_key: "hollowpine#1", labels: ["hollowpine"] }, H);
+    store.update(t.id, { branch: "af/hollowpine" }, H);
+    peer.importSnapshot(store.exportSnapshot(), "system:test");
+    peer.update(t.id, { title: "newer" }, H);
+    const newer = peer.exportSnapshot();
+    const clone = project().open();
+    useList("a typo");
+    expect(() => store.importSnapshot(newer, "system:test")).toThrow(/line 1 is not/);
+    expect(store.get(t.id)).toMatchObject({ title: "t", branch: "af/hollowpine", external_key: "hollowpine#1", labels: ["hollowpine"] });
+    store.create({ title: "other work goes on" }, H);
+    expect(clone.importSnapshot(newer, "system:test").inserted).toBe(1); // a new clone has nothing to lose
+  });
+
   it("importing the same task file again on a fresh clone creates nothing", () => {
     useList(LIST);
     const src = project();
@@ -251,6 +388,19 @@ describe("check-snapshot (AC-3)", () => {
     expect((await cli(dir, "check-snapshot")).stdout).toContain("line 2 a-2: private_word (comments[0].body: pc-1)");
   });
 
+  it("prints no word from a path either", async () => {
+    const dir = path.join(tempDir(), "hollowpine");
+    mkdirSync(dir);
+    git(dir, "init", "-q", "-b", "main");
+    initWorkspace(dir);
+    useList(LIST);
+    for (const args of [["export"], ["export", "--json"], ["check-snapshot"], ["check-snapshot", "missing.jsonl"]]) {
+      const res = await cli(dir, ...args);
+      expect(res.stdout + res.stderr).toMatch(/redacted-pc-1/);
+      expect(res.stdout + res.stderr).not.toMatch(ANY);
+    }
+  });
+
   it("passes after an export, which is the fix it names", async () => {
     const { dir, open } = project();
     const store = open();
@@ -268,10 +418,9 @@ describe("check-snapshot (AC-3)", () => {
     const words = loadPrivateWords(tempDir());
     const text = [line({ id: "hollowpine-1" }), '{"id":"a-1","title":"HOLLOWPINE', line({ id: "a-2" }), line({ id: "a-2", title: "Fern & Moss" })].join("\n");
     const res = checkSnapshot(text, 0, words);
-    expect(res.errors.filter((e) => e.kind === "private_word").map((e) => e.line)).toEqual([1, 2, 4]);
+    expect(res.errors.filter((e) => e.kind.startsWith("private_")).map((e) => [e.line, e.kind])).toEqual([[1, "private_id"], [2, "private_word"], [4, "private_word"]]);
     expect(res.errors.some((e) => e.kind === "duplicate_id")).toBe(true);
     expect(JSON.stringify(res)).not.toMatch(ANY);
-    expect(res.errors[0].detail).toContain("can't replace an id");
   });
 
   it("does not take a field name or a status for a listed word", () => {

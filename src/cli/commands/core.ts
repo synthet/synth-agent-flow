@@ -633,7 +633,8 @@ register(
       const out = str(ctx.values.out) ? path.resolve(ctx.cwd, str(ctx.values.out)!) : ws.paths.snapshot;
       if (out === ws.paths.snapshot) ws.store.writeSnapshot(out);
       else writeFileSync(out, ws.store.exportSnapshot());
-      ctx.print({ file: out, private_words: words?.size ?? null }, `wrote ${out}`);
+      const shown = words?.scrub(out) ?? out;
+      ctx.print({ file: shown, private_words: words?.size ?? null }, `wrote ${shown}`);
     },
   },
   {
@@ -668,16 +669,16 @@ register(
     usage: "check-snapshot [<file>]",
     run(ctx) {
       const file = path.resolve(ctx.cwd, ctx.positionals[0] ?? path.join(".agent-flow", "tickets.jsonl"));
-      let text: string;
-      try {
-        text = readFileSync(file, "utf8");
-      } catch {
-        throw new FlowError("NOT_FOUND", `no snapshot at ${file}`);
-      }
       const words = loadPrivateWords(resolveRoot(ctx.cwd));
       const notice = privateWordsNotice(words);
       if (notice) ctx.stderr(notice);
       const shown = words?.scrub(file) ?? file;
+      let text: string;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch {
+        throw new FlowError("NOT_FOUND", `no snapshot at ${shown}`);
+      }
       const res = checkSnapshot(text, Date.now(), words);
       const row = (i: { line: number; id?: string; kind: string; detail: string }) => `  line ${i.line}${i.id ? ` ${i.id}` : ""}: ${i.kind} (${i.detail})`;
       ctx.print({ file: shown, private_words: words?.size ?? null, ...res }, () =>
@@ -687,6 +688,7 @@ register(
           ...(res.warnings.length ? ["warnings:", ...res.warnings.map(row)] : []),
           ...(res.errors.some((i) => i.kind === "duplicate_id") ? ["fix: agent-flow import && agent-flow export  (higher version wins)"] : []),
           ...(res.errors.some((i) => i.kind === "private_word") ? ["fix: agent-flow export  (replaces the listed words; don't commit the file before this check passes)"] : []),
+          ...(res.errors.some((i) => i.kind === "private_id") ? ["export can't replace a word in a ticket or criterion id: leave that ticket out of the file you publish"] : []),
         ].join("\n"),
       );
       return res.errors.length ? 1 : 0;

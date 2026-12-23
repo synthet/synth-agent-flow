@@ -8,7 +8,7 @@ import { findInRow, type PrivateWords } from "./private-words.js";
  * `version` wins, then the newer `updated_at`) but the committed file stays wrong until the next export, so CI should catch it.
  */
 
-export type SnapshotIssueKind = "torn_line" | "duplicate_id" | "expired_lease" | "private_word";
+export type SnapshotIssueKind = "torn_line" | "duplicate_id" | "expired_lease" | "private_word" | "private_id";
 
 export interface SnapshotIssue {
   line: number;
@@ -53,9 +53,10 @@ export function checkSnapshot(text: string, now: number, words: PrivateWords | n
     }
     const id = words?.scrub(ticket.id) ?? ticket.id;
     const hits = words ? findInRow(ticket, words) : [];
-    if (hits.length) {
-      const some = hits.slice(0, 5).map((h) => `${h.at}: ${h.labels.join(", ")}${h.isId ? " (export can't replace an id)" : ""}`);
-      result.errors.push({ line, id, kind: "private_word", detail: some.join("; ") + (hits.length > 5 ? `; and ${hits.length - 5} more` : "") });
+    // Export replaces a word in text; an id it can only report, because other rows and commands refer to it.
+    for (const kind of ["private_word", "private_id"] as const) {
+      const found = hits.filter((h) => h.isId === (kind === "private_id")).map((h) => `${h.at}: ${h.labels.join(", ")}`);
+      if (found.length) result.errors.push({ line, id, kind, detail: found.slice(0, 5).join("; ") + (found.length > 5 ? `; and ${found.length - 5} more` : "") });
     }
     const seen = firstLine.get(ticket.id);
     if (seen !== undefined) {

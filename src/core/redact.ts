@@ -157,7 +157,7 @@ function exactPatterns(homes: string[]): RegExp[] {
   return pats;
 }
 
-function defaultHomes(): string[] {
+export function defaultHomes(): string[] {
   return [os.homedir(), process.env.USERPROFILE, process.env.HOME].filter((h): h is string => Boolean(h));
 }
 
@@ -173,9 +173,4 @@ export function scrubMachinePaths(text: string, opts: { homes?: string[] } = {})
   let out = text;
   for (const p of [...exactPatterns(opts.homes ?? defaultHomes()), ...HEURISTIC]) out = out.replace(p, placeholder);
   return out;
-}
-
-/** `scrubMachinePaths` for nullable fields. */
-export function scrubNullable(text: string | null | undefined): string | null {
-  return text == null ? null : scrubMachinePaths(text);
 }

@@ -8,8 +8,8 @@ import { openDatabase } from "./db.js";
 import { FlowError } from "./errors.js";
 import { renameWithRetry } from "./fsutil.js";
 import { newTicketId } from "./ids.js";
-import { scrubRow, type PrivateWords } from "./private-words.js";
-import { scrubMachinePaths, scrubNullable } from "./redact.js";
+import { PLACEHOLDER_PREFIX, scrubRow, type PrivateWords } from "./private-words.js";
+import { scrubMachinePaths } from "./redact.js";
 import { isBranchName, token } from "./render.js";
 import { compareCopies, mergeSnapshot, recordState, type ImportConflict, type RemovedTicket, type SnapshotMerge, type SnapshotRow } from "./snapshot-merge.js";
 import { RULES, canTransition, type Action } from "./states.js";
@@ -579,19 +579,14 @@ export class FlowStore {
 
   // ───────────────────────────────── writes ─────────────────────────────────
 
-  /** For comparing only, where nothing is written out: a broken list counts as none, so it can't block tracker work. */
-  private wordsToCompare(): PrivateWords | null {
-    try {
-      return this.privateWords();
-    } catch {
-      return null;
-    }
-  }
-
-  /** The ticket with this `external_key`. An import may have brought the key with its private words already replaced. */
+  /**
+   * The ticket with this `external_key`. An import may have brought the key with its private words replaced. Then the list
+   * is needed to recognise it, and a list that can't be used throws: guessing would create the ticket a second time.
+   */
   idByExternalKey(key: string): string | null {
-    const find = (k: string) => (this.db.prepare("SELECT id FROM tickets WHERE external_key = ?").get(k) as { id: string } | undefined)?.id;
-    return find(key) ?? find(this.wordsToCompare()?.scrub(key) ?? key) ?? null;
+    const find = (k: string) => (this.db.prepare("SELECT id FROM tickets WHERE external_key = ?").get(k) as { id: string } | undefined)?.id ?? null;
+    const replaced = () => this.db.prepare("SELECT 1 FROM tickets WHERE instr(external_key, ?) > 0 LIMIT 1").get(PLACEHOLDER_PREFIX);
+    return find(key) ?? (replaced() ? find(this.privateWords()?.scrub(key) ?? key) : null);
   }
 
   create(input: CreateTicketInput, actor: string): Ticket {
@@ -1507,6 +1502,8 @@ export class FlowStore {
 
   private snapshotRows(words: PrivateWords | null): SnapshotRow[] {
     const keys = new Map<string, string>();
+    const scrubText = (text: string) => words?.scrubWithPaths(text) ?? scrubMachinePaths(text);
+    const scrubNullable = (text: string | null) => (text === null ? null : scrubText(text));
     const ids = (this.db.prepare("SELECT id FROM tickets ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
     return ids.map((id) => {
       const d = this.detail(id, { events: 0 });
@@ -1517,18 +1514,20 @@ export class FlowStore {
       const { events: _e, sessions: _s, depends_on: _d, pending_deps: _pd, dependents: _x, children: _c, blocked_by: _b, ac_total: _t, ac_verified: _v, parent: _p, ...rest } = d;
       const row = scrubRow({
         ...rest,
-        title: scrubMachinePaths(rest.title),
-        body: scrubMachinePaths(rest.body),
+        title: scrubText(rest.title),
+        body: scrubText(rest.body),
         blocked_reason: scrubNullable(rest.blocked_reason),
         unblock_condition: scrubNullable(rest.unblock_condition),
         deps,
-        acceptance: d.acceptance.map(({ updated_at: _u, waived_by: _w, added_by_owner: _o, ...a }) => ({ ...a, text: scrubMachinePaths(a.text), evidence: scrubNullable(a.evidence) })),
-        comments: d.comments.map(({ id: _i, ...c }) => ({ ...c, body: scrubMachinePaths(c.body) })),
+        acceptance: d.acceptance.map(({ updated_at: _u, waived_by: _w, added_by_owner: _o, ...a }) => ({ ...a, text: scrubText(a.text), evidence: scrubNullable(a.evidence) })),
+        comments: d.comments.map(({ id: _i, ...c }) => ({ ...c, body: scrubText(c.body) })),
       }, words);
       if (row.external_key) {
         // An import gives a key to one ticket only, so two equal keys would remove a ticket on the next PC.
         const twin = keys.get(row.external_key);
-        if (twin) throw new FlowError("INVALID_ARGUMENT", `${twin} and ${id} have the same external_key once private words are replaced`);
+        if (twin) throw new FlowError("INVALID_ARGUMENT", `${words?.scrub(`${twin} and ${id}`)} have the same external_key once private words are replaced`, {
+          nextSteps: ["compare the two tickets: their keys differ only in how a listed word is written"],
+        });
         keys.set(row.external_key, id);
       }
       return { id, line: canonical(row), state: recordState({ ...rest }) };
@@ -1567,9 +1566,11 @@ export class FlowStore {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     let removed: Map<string, RemovedTicket> | undefined;
+    // Outside the `try`: its message is about the file, and these two fail for other reasons.
     const words = this.privateWords();
+    const rows = this.snapshotRows(words);
     try {
-      return mergeSnapshot(this.snapshotRows(words), text, {
+      return mergeSnapshot(rows, text, {
         removed: (id) => (removed ??= this.removedTickets()).get(id),
         check: checkRecord,
         // A row from another PC may hold a word that is only on this PC's list.
@@ -1650,7 +1651,8 @@ export class FlowStore {
    * listed in `takeovers`, unless the ticket's own record then sets its new key (two tickets that swap keys).
    * A link to a ticket that is neither here nor in the snapshot is kept in `pending_deps` and listed in `pending_links`; the
    * import that brings that ticket restores it, also when the linking ticket's own row is skipped or missing then.
-   * Keys, branches and the like that differ from the local copy only by replaced private words keep the local text.
+   * Keys, branches and the like that differ from the local copy only by replaced private words keep the local text. When
+   * the snapshot has such words and the list can't be used, nothing is imported: the local text would be overwritten.
    * Returns counts and those lists.
    */
   importSnapshot(text: string, actor: string): ImportResult {
@@ -1663,14 +1665,21 @@ export class FlowStore {
     let skipped = 0;
     const conflicts: ImportConflict[] = [];
     records.forEach(checkRecord);
-    const words = this.wordsToCompare();
+    const localKeys = new Map(
+      (this.db.prepare("SELECT id, external_key FROM tickets WHERE external_key IS NOT NULL").all() as Array<{ id: string; external_key: string }>).map((t) => [t.id, t.external_key]),
+    );
+    // Only a snapshot with replaced words needs the list, and a new clone has no local text to lose.
+    const words = text.includes(PLACEHOLDER_PREFIX) && this.db.prepare("SELECT 1 FROM tickets LIMIT 1").get() ? this.privateWords() : null;
     /** `incoming`, unless it is `local` with its private words replaced. */
     const keepLocal = <T>(local: T, incoming: T): T => (words?.size && JSON.stringify(scrubRow(local, words)) === JSON.stringify(incoming) ? local : incoming);
-    const localKeys = new Map(
-      words?.size
-        ? (this.db.prepare("SELECT external_key AS k FROM tickets WHERE external_key IS NOT NULL").all() as Array<{ k: string }>).map(({ k }) => [words.scrub(k), k] as const)
-        : [],
-    );
+    /** The local form of an incoming key: the ticket's own key first, else the one local key it can stand for. */
+    const localKey = (id: string, incoming: string | null): string | null => {
+      if (!incoming?.includes(PLACEHOLDER_PREFIX)) return incoming;
+      const own = localKeys.get(id);
+      if (own !== undefined && keepLocal(own, incoming) === own) return own;
+      const same = [...localKeys.values()].filter((k) => keepLocal(k, incoming) === k);
+      return same.length === 1 ? same[0] : incoming;
+    };
     const inSnapshot = new Set(records.map((r) => String(r.id)));
     const takeovers = new Map<string, ImportTakeover>();
     const removedCopies = new Map<string, { id: string; version: number; updated_at: number }>();
@@ -1721,7 +1730,7 @@ export class FlowStore {
           branch: text("branch"),
           github_issue: (r.github_issue as number | null) ?? null,
           pr_url: text("pr_url"),
-          external_key: localKeys.get(String(r.external_key)) ?? (r.external_key as string | null) ?? null,
+          external_key: localKey(id, (r.external_key as string | null) ?? null),
           created_by: String(r.created_by ?? actor),
           created_at: ms(r.created_at) ?? this.now(),
           updated_at: updatedAt || this.now(),
