@@ -1,6 +1,6 @@
 {
   "name": "task",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "description": "Agent-oriented project management: ready queue with atomic claims, ticket lifecycle skills, context/loop/safety hooks and the agent-flow MCP server.",
   "author": { "name": "synthet" },
   "homepage": "https://github.com/synthet/synthet-agent-flow",

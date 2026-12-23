@@ -4,6 +4,7 @@ import { z } from "zod";
 import { primeContext } from "../core/context.js";
 import { runDod } from "../core/dod.js";
 import { ticketIdFromBranch } from "../core/ids.js";
+import { actorKind } from "../core/store.js";
 import { currentBranch, resolveRoot, worktreeTop, flowPaths } from "../core/paths.js";
 import type { Ticket } from "../core/types.js";
 import { claudeActor, isInitialized, openWorkspace, type Workspace } from "../core/workspace.js";
@@ -97,18 +98,22 @@ export function writeLoop(ws: Workspace, state: LoopState): void {
 }
 
 /**
- * How many tickets `actor` has finished since the loop was armed: tickets submitted or closed, each counted once however
- * often it was rejected and submitted again. One the actor holds again (a rejection, an answered escalation) is not finished.
+ * How many tickets of the loop's budget are spent, seen from `actor`: tickets it submitted or closed since the loop was
+ * armed, each counted once however often it was rejected and submitted again. One it holds again (a rejection, an answered
+ * escalation) is not finished. A loop a human armed names no session, so the tickets of every agent session count there:
+ * whichever session goes on, the run stays within its budget.
  */
 export function loopTicketsDone(ws: Workspace, loop: LoopState, actor: string): number {
   const started = Date.parse(loop.started_at);
   const done = new Set(
     ws.store
       .events({ limit: 10_000, order: "desc" })
-      .filter((e) => e.actor === actor && Date.parse(e.ts) >= started && ["ticket.submitted", "ticket.closed"].includes(e.action))
+      .filter((e) => (loop.actor ? e.actor === actor : e.actor_kind === "agent") && Date.parse(e.ts) >= started && ["ticket.submitted", "ticket.closed"].includes(e.action))
       .map((e) => e.ticket_id),
   );
-  for (const t of ws.store.list({ owner: actor, status: ["claimed", "in_progress"] })) done.delete(t.id);
+  // A human holds no tickets: for them, one that any session holds is unfinished.
+  const owner = actorKind(actor) === "agent" ? actor : undefined;
+  for (const t of ws.store.list({ owner, status: ["claimed", "in_progress"] })) done.delete(t.id);
   return done.size;
 }
 
@@ -375,9 +380,7 @@ function isInterrupted(resp: unknown): boolean {
 function stop(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResult {
   const cwd = input.cwd ?? process.cwd();
   const actor = hookActor(input, env);
-  const saved = readLoop(ws);
-  // A loop a human armed names no session. The one that runs it is recorded, so `loop resume` counts its tickets.
-  const loop = saved && { ...saved, actor: saved.actor ?? actor };
+  const loop = readLoop(ws);
   const block = (reason: string) => json({ decision: "block", reason });
   const mine = ws.store.list({ owner: actor, status: ["claimed", "in_progress"] });
   const current = boundTicket(ws, cwd, actor) ?? mine[0] ?? null;

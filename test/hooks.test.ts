@@ -420,19 +420,54 @@ describe("hooks", () => {
       ws.close();
     });
 
-    it("resuming a loop a human armed counts the session that ran it, whoever resumes", async () => {
-      const { dir, ws, submit } = armed(1);
-      startLoop(ws, { max: 1, label: "agent-ok" });
-      expect(readLoop(ws)?.actor).toBeNull();
-      submit();
-      expect((await stop(dir)).stdout).toBe("{}");
-      expect(readLoop(ws)).toMatchObject({ actor: ACTOR, halted: "completed 1/1 tickets" });
-      expect(() => resumeLoop(ws, "human:x")).toThrow(/no budget left \(1\/1/);
-      expect(() => resumeLoop(ws, "claude:other")).toThrow(ACTOR);
-      startLoop(ws, { max: 2, label: "agent-ok" });
-      await stop(dir);
-      expect(readLoop(ws)).toMatchObject({ active: true, actor: ACTOR });
-      ws.close();
+    describe("armed by a human, so it names no session (af-l6fpw)", () => {
+      const OTHER = "bbbbbbbb-1111-2222";
+      const byHuman = (max: number) => {
+        const a = armed(max);
+        startLoop(a.ws, { max, label: "agent-ok" });
+        expect(readLoop(a.ws)?.actor).toBeNull();
+        return a;
+      };
+
+      it("a session that did no work is not taken for the loop's, and the working one can resume", async () => {
+        const { dir, ws, submit } = byHuman(2);
+        await hook("stop", { cwd: dir, session_id: OTHER, stop_hook_active: false });
+        submit();
+        await stop(dir);
+        expect(readLoop(ws)).toMatchObject({ active: true, actor: null });
+        stopLoop(ws, ACTOR, "needs-human");
+        expect(resumeLoop(ws, ACTOR).active).toBe(true);
+        expect(JSON.parse((await stop(dir)).stdout).reason).toContain("Loop: 1/2 tickets done");
+        ws.close();
+      });
+
+      it("the budget is spent for every session, also after a StopFailure before any Stop hook ran", async () => {
+        const { dir, ws, submit } = byHuman(1);
+        submit();
+        await hook("stop-failure", { cwd: dir, session_id: SID, error: "rate_limit" });
+        expect(readLoop(ws)).toMatchObject({ active: false, actor: null });
+        for (const actor of ["claude:bbbbbbbb", ACTOR, "human:x"]) expect(() => resumeLoop(ws, actor)).toThrow(/no budget left \(1\/1/);
+        ws.close();
+      });
+
+      it("another session continues with what is left, not with a full budget", async () => {
+        const { dir, ws, submit } = byHuman(2);
+        submit();
+        const go = JSON.parse((await hook("stop", { cwd: dir, session_id: OTHER, stop_hook_active: false })).stdout);
+        expect(go.reason).toContain("Loop: 1/2 tickets done");
+        ws.close();
+      });
+
+      it("a ticket that came back is unfinished for its holder and for a human, and taken for another session", () => {
+        const { ws, submit } = byHuman(1);
+        const id = submit();
+        ws.store.transition(id, "reject", "human:x", { reason: "again" });
+        const loop = readLoop(ws)!;
+        expect(loopTicketsDone(ws, loop, ACTOR)).toBe(0);
+        expect(loopTicketsDone(ws, loop, "human:x")).toBe(0);
+        expect(loopTicketsDone(ws, loop, "claude:bbbbbbbb")).toBe(1);
+        ws.close();
+      });
     });
 
     it("counts the newest events in a tracker with more than 10,000", () => {
