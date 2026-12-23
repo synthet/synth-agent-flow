@@ -1,13 +1,14 @@
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { FlowError } from "../core/errors.js";
-import { readLoop, writeLoop, type LoopState } from "../hooks/index.js";
+import { actorKind } from "../core/store.js";
+import { loopMaxBlocks, loopTicketsDone, readLoop, writeLoop, type LoopState } from "../hooks/index.js";
 import type { Workspace } from "../core/workspace.js";
 import { defaultRunner, type Runner } from "./exec.js";
 
 /**
  * Autonomous loop, two tiers:
- * - `loop start` arms the in-session Stop-hook controller (`.agent-flow/loop.json`).
+ * - `loop start` arms the in-session Stop-hook controller (`.agent-flow/loop.json`); `loop resume` arms the same run again.
  * - `loop run` is the outer loop: one fresh headless session per ticket (no context rot), state in the tracker.
  * Both follow the synthet-code-framework autonomous-run-contract: explicit budget, label scope, stop conditions.
  */
@@ -40,6 +41,34 @@ export function startLoop(ws: Workspace, opts: LoopOptions): LoopState {
   };
   writeLoop(ws, state);
   ws.store.record("loop.started", opts.actor ?? "system:loop", null, { max: opts.max, label: opts.label });
+  return state;
+}
+
+/**
+ * Arm a stopped loop again with what is left of its budget, such as after the user answered an escalation. The start time,
+ * limits and continuation count stay, so the Stop hook goes on counting where it was; `startLoop` begins a new run.
+ */
+export function resumeLoop(ws: Workspace, actor: string): LoopState {
+  const loop = readLoop(ws);
+  if (!loop) throw new FlowError("NOT_FOUND", "no loop to resume", { nextSteps: ["agent-flow loop start --max <N>"] });
+  // The Stop hook counts the tickets of the session it runs in, so another agent session would get the full budget.
+  if (loop.actor && loop.actor !== actor && actorKind(actor) === "agent") {
+    throw new FlowError("NOT_OWNER", `the loop was armed by ${loop.actor}; ${actor} cannot resume it`, {
+      nextSteps: ["ask the user for a new budget, then: agent-flow loop start --max <N>"],
+    });
+  }
+  const done = loopTicketsDone(ws, loop, loop.actor ?? actor);
+  if (done >= loop.max_tickets || (loop.blocks ?? 0) >= loopMaxBlocks(loop)) {
+    throw new FlowError("GATE_FAILED", `the loop has no budget left (${done}/${loop.max_tickets} tickets, ${loop.blocks ?? 0}/${loopMaxBlocks(loop)} continuations)`, {
+      nextSteps: ["report what was done; only the user can give a new budget: agent-flow loop start --max <N>"],
+    });
+  }
+  if (existsSync(ws.paths.stopFile)) rmSync(ws.paths.stopFile);
+  // Without last_seq the first stop after this is not taken for "no progress".
+  const { last_seq: _seq, ...rest } = loop;
+  const state: LoopState = { ...rest, active: true, halted: null };
+  writeLoop(ws, state);
+  ws.store.record("loop.resumed", actor, null, { max: loop.max_tickets, done, label: loop.label });
   return state;
 }
 

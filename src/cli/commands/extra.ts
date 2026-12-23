@@ -295,8 +295,8 @@ register({
 register({
   name: "loop",
   group: "automation",
-  summary: "Capped autonomous loop: start (Stop-hook controller) | run (fresh headless session per ticket) | stop | status",
-  usage: "loop start [--max 3] [--label agent-ok] | loop run [--max 3] [--label agent-ok] [--harness claude|codex] [--max-turns 80] [--permission-mode acceptEdits] | loop stop | loop status",
+  summary: "Capped autonomous loop: start (Stop-hook controller) | resume (the same run, with the budget it has left) | run (fresh headless session per ticket) | stop | status",
+  usage: "loop start [--max 3] [--label agent-ok] | loop resume | loop run [--max 3] [--label agent-ok] [--harness claude|codex] [--max-turns 80] [--permission-mode acceptEdits] | loop stop | loop status",
   options: {
     max: { type: "string" },
     label: { type: "string" },
@@ -307,7 +307,7 @@ register({
   },
   async run(ctx) {
     const loop = await import("../../integrations/loop.js");
-    const { readLoop } = await import("../../hooks/index.js");
+    const { loopTicketsDone, readLoop } = await import("../../hooks/index.js");
     const ws = ctx.ws();
     const sub = ctx.positionals[0] ?? "status";
     const label = bool(ctx.values["any-label"]) ? null : (str(ctx.values.label) ?? ws.config.loop.label);
@@ -315,6 +315,14 @@ register({
     if (sub === "start") {
       const st = loop.startLoop(ws, { max, label, actor: ctx.actor.startsWith("human:") ? null : ctx.actor });
       return ctx.print(st, () => `loop armed: up to ${max} ticket(s)${label ? ` labelled ${label}` : ""}. Stop: touch .agent-flow/STOP or agent-flow loop stop.\nContract:\n${JSON.stringify(st.contract, null, 2)}`);
+    }
+    if (sub === "resume") {
+      if (ctx.values.max !== undefined || ctx.values.label !== undefined || ctx.values["any-label"] !== undefined) {
+        throw new FlowError("INVALID_ARGUMENT", "loop resume keeps the limits the loop was started with; --max and --label go with loop start");
+      }
+      const st = loop.resumeLoop(ws, ctx.actor);
+      const done = loopTicketsDone(ws, st, st.actor ?? ctx.actor);
+      return ctx.print(st, () => `loop resumed: ${done}/${st.max_tickets} ticket(s) done${st.label ? `, labelled ${st.label}` : ""}. Stop: touch .agent-flow/STOP or agent-flow loop stop.`);
     }
     if (sub === "stop") return ctx.print(loop.stopLoop(ws, ctx.actor), "loop stopped (STOP file written)");
     if (sub === "status") return ctx.print(readLoop(ws) ?? { active: false }, () => JSON.stringify(readLoop(ws) ?? { active: false }, null, 2));
@@ -331,7 +339,7 @@ register({
       });
       return ctx.print(res, () => res.map((r) => `#${r.iteration} ${r.ticket ?? "-"} ${r.status ?? ""} (exit ${r.code})`).join("\n") || "no iterations ran");
     }
-    throw new FlowError("INVALID_ARGUMENT", "usage: loop start|run|stop|status");
+    throw new FlowError("INVALID_ARGUMENT", "usage: loop start|resume|run|stop|status");
   },
 });
 

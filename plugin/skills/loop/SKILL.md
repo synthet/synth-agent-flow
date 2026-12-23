@@ -23,7 +23,7 @@ This follows the synthet-code-framework `autonomous-run-contract`. State it to t
   - a StopFailure (rate limit, billing, …),
   - no progress since the last continuation,
   - a ticket goes `blocked`, or `needs-human` comes up.
-  Stopping is not handing off to a terminal. For `needs-human`, ask the user in this session with `flow_human_action {id, action: "unblock", reason}` (the reason names the escalation); if they accept, arm the loop again. If they decline or don't answer, report the blocker and stop.
+  Stopping is not handing off to a terminal. For `needs-human`, ask the user in this session with `flow_human_action {id, action: "unblock", reason}` (the reason names the escalation); if they accept, run `agent-flow loop resume`, which arms the same run again with the budget it has left (not `loop start`, which gives a full new one). Don't resume a loop the user stopped. When `loop resume` says no budget is left, report and stop: only the user gives a new budget. For `loop run`, start it again with `--max` lowered by the tickets that run already did. If they decline or don't answer, report the blocker and stop.
 - **Revert rule:** never leave red work. Release with a reason, or block, instead.
 - **Human gates:** PR merges, and anything destructive.
 
@@ -31,7 +31,7 @@ This follows the synthet-code-framework `autonomous-run-contract`. State it to t
 ```
 agent-flow loop start --max <N> --label agent-ok
 ```
-This writes `.agent-flow/loop.json`. If the hooks are installed, the Stop hook then keeps the session going while matching ready work remains. Without the hooks, use `loop run` below. It does not re-feed one prompt; it tells you the next concrete step.
+`loop start` always begins a new run with the full budget. This writes `.agent-flow/loop.json`. If the hooks are installed, the Stop hook then keeps the session going while matching ready work remains. Without the hooks, use `loop run` below. It does not re-feed one prompt; it tells you the next concrete step.
 
 For long runs, prefer fresh contexts per ticket. That is the most robust tier, and it avoids context rot:
 ```

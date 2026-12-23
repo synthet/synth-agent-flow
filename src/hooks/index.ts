@@ -97,6 +97,27 @@ export function writeLoop(ws: Workspace, state: LoopState): void {
   writeFileSync(ws.paths.loopFile, `${JSON.stringify(state, null, 2)}\n`);
 }
 
+/**
+ * How many tickets `actor` has finished since the loop was armed: tickets submitted or closed, each counted once however
+ * often it was rejected and submitted again. One the actor holds again (a rejection, an answered escalation) is not finished.
+ */
+export function loopTicketsDone(ws: Workspace, loop: LoopState, actor: string): number {
+  const started = Date.parse(loop.started_at);
+  const done = new Set(
+    ws.store
+      .events({ limit: 10_000, order: "desc" })
+      .filter((e) => e.actor === actor && Date.parse(e.ts) >= started && ["ticket.submitted", "ticket.closed"].includes(e.action))
+      .map((e) => e.ticket_id),
+  );
+  for (const t of ws.store.list({ owner: actor, status: ["claimed", "in_progress"] })) done.delete(t.id);
+  return done.size;
+}
+
+/** The Stop hook continues a loop at most this often, whatever it finishes. */
+export function loopMaxBlocks(loop: LoopState): number {
+  return loop.max_tickets * 6;
+}
+
 function boundTicket(ws: Workspace, cwd: string, actor: string): Ticket | null {
   const branch = currentBranch(cwd);
   const id = branch ? ticketIdFromBranch(branch, ws.config.prefix) : null;
@@ -379,17 +400,14 @@ function stop(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResu
   };
   if (existsSync(ws.paths.stopFile)) return finish("STOP file present");
   if (loop.halted) return finish(loop.halted);
-  const started = Date.parse(loop.started_at);
-  const submitted = ws.store
-    .events({ limit: 10_000 })
-    .filter((e) => e.actor === actor && Date.parse(e.ts) >= started && ["ticket.submitted", "ticket.closed"].includes(e.action)).length;
+  const submitted = loopTicketsDone(ws, loop, actor);
   if (submitted >= loop.max_tickets) return finish(`completed ${submitted}/${loop.max_tickets} tickets`);
   // Stuck detection: blocked last time and nothing this actor did since → let it stop.
   const lastSeq = ws.store.lastSeq();
   const progressed = ws.store.events({ since: loop.last_seq ?? 0, limit: 10_000 }).some((e) => e.actor === actor);
   if (input.stop_hook_active && loop.last_seq !== undefined && !progressed) return finish("no progress since last continuation");
   const blocks = (loop.blocks ?? 0) + 1;
-  if (blocks > loop.max_tickets * 6) return finish("continuation budget exhausted");
+  if (blocks > loopMaxBlocks(loop)) return finish("continuation budget exhausted");
   writeLoop(ws, { ...loop, blocks, last_seq: lastSeq });
 
   if (current && ["claimed", "in_progress"].includes(current.status)) {

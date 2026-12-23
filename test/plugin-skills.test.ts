@@ -44,6 +44,12 @@ describe("the user's authority stays in the session", () => {
   });
 });
 
+it("the loop skill resumes the loop after an unblock, so the rest of the budget stays the limit", () => {
+  const text = skills.find((s) => s.name === "loop")!.text;
+  expect(text).toMatch(/if they accept, run `agent-flow loop resume`/);
+  expect(text).not.toContain("arm the loop again");
+});
+
 describe("retro skill", () => {
   const retro = skills.find((s) => s.name === "retro");
 
