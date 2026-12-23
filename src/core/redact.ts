@@ -161,9 +161,30 @@ export function defaultHomes(): string[] {
   return [os.homedir(), process.env.USERPROFILE, process.env.HOME].filter((h): h is string => Boolean(h));
 }
 
+/**
+ * Where `scrubMachinePaths` would replace something, as stretches of the original text. Each match is blanked to the same
+ * length with characters that end a path, as those of `<path>` do, so the later patterns see what they would see there.
+ */
+export function machinePathRanges(text: string, homes: string[] = defaultHomes()): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let rest = text;
+  for (const p of [...exactPatterns(homes), ...HEURISTIC]) {
+    rest = rest.replace(p, (match: string, ...args: unknown[]) => {
+      const start = args.find((a): a is number => typeof a === "number")!;
+      const kept = trailing(match);
+      const length = match.length - kept.length;
+      ranges.push({ start, end: start + length });
+      return "<".repeat(length - 1) + ">" + kept;
+    });
+  }
+  return ranges.sort((a, b) => a.start - b.start);
+}
+
 export const PATH_PLACEHOLDER = "<path>";
 
-const placeholder = (match: string) => PATH_PLACEHOLDER + (/[.,:;!?]+$/.exec(match)?.[0] ?? "");
+/** Sentence punctuation at the end of a match stays in the text. */
+const trailing = (match: string) => /[.,:;!?]+$/.exec(match)?.[0] ?? "";
+const placeholder = (match: string) => PATH_PLACEHOLDER + trailing(match);
 
 /**
  * Replace absolute machine paths in free text with `<path>`, keeping trailing sentence punctuation.

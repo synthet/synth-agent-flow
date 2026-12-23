@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { main } from "../src/cli/main.js";
 import { loadPrivateWords } from "../src/core/private-words.js";
+import { machinePathRanges, scrubMachinePaths } from "../src/core/redact.js";
 import { checkSnapshot } from "../src/core/snapshot-check.js";
 import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { applyPlan, buildPlan } from "../src/importers/index.js";
@@ -169,6 +170,10 @@ describe("a listed word is never cut in half", () => {
     ["north,field", "at D:\\north,field\\x ok", "at <path> ok"],
     ["pine(oak)", "at \\\\pine(oak)\\share\\x ok", "at <path> ok"],
     ["Middle", "at C:\\Users\\First Middle Last\\x ok", "at <path> ok"],
+    ["\\\\nas-7\\photos", "at \\\\nas-7\\photos\\more ok", "at <path> ok"],
+    ["Users", "at /Users/Someone9 ok", "at <path> ok"],
+    ["Fern (UK)", "Fern (UK)/root/more ok", "redacted-w0<path> ok"],
+    ["D:\\Clients", "at D:\\Clients\\more ok", "at <path> ok"],
   ])("%s in a path", (word, text, expected) => {
     expect(scrubber(word).scrubWithPaths(text, [])).toBe(expected);
   });
@@ -183,6 +188,35 @@ describe("a listed word is never cut in half", () => {
   it("words that overlap are both replaced", () => {
     expect(scrubber("fern-moss", "moss-oakfield").scrub("on fern-moss-oakfield now")).toBe("on redacted-w0-redacted-w1 now");
     expect(scrubber("abab").scrub("xababab")).toBe("xredacted-w0");
+  });
+
+  it("words that start with a character outside the basic plane", () => {
+    const words = scrubber("\u{1F98A}fox", "\u{20BB7}\u{91CE}\u{5BB6}");
+    expect(words.scrub("meet \u{1F98A}fox at \u{20BB7}\u{91CE}\u{5BB6}, \u{1F98A}\u{1F98A}fox")).toBe("meet redacted-w0 at redacted-w1, \u{1F98A}redacted-w0");
+    expect(words.scrubWithPaths("D:\\x\\\u{1F98A}fox\\y ok", [])).toBe("<path> ok");
+  });
+
+  it("hides everything that is hidden without a list, on random text", () => {
+    let seed = 7;
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const listed = ["Fern & Moss", "Users", "home", "\\\\nas-7\\photos", "D:\\Clients", "fern/", "pine(oak)", "Acme!", "Fern Inc.", "O'Hollow", "\u{1F98A}fox", "10.99.7.5"];
+    const bits = [...listed, "C:\\", "D:/", "/mnt/c/", "/d/", "/root/", "\\\\srv\\", "\\", "/", " ", " ", ". ", ", ", '"', "(", ")", "<", ">", ":", "Sekret", "sekret", "Van", "ok", "x", "9"];
+    const homes = ["C:\\Users\\Fern Inc.", "/home/fern"];
+    for (const word of listed) {
+      const words = scrubber(word);
+      for (let i = 0; i < 1500; i++) {
+        const text = Array.from({ length: 2 + random(9) }, () => bits[random(bits.length)]).join("");
+        const plain = scrubMachinePaths(text, { homes });
+        const ranges = machinePathRanges(text, homes);
+        // The ranges are what the scrubber replaces.
+        expect(ranges.reduceRight((t, r) => t.slice(0, r.start) + "<path>" + t.slice(r.end), text)).toBe(plain);
+        const out = words.scrubWithPaths(text, homes);
+        expect(words.find(out), text).toEqual([]);
+        expect(out, text).not.toContain("Zpw");
+        const seen = (s: string) => s.split(/sekret/i).length;
+        expect(seen(out), text).toBeLessThanOrEqual(seen(plain));
+      }
+    }
   });
 
   it("no piece of a name is left, whatever surrounds it", () => {
@@ -210,6 +244,7 @@ describe("the same name written another way", () => {
     ["a zero-width space", "fe\u{200B}rn-moss"],
     ["a soft hyphen", "fern-mo\u{AD}ss"],
     ["capitals", "FERN-Moss"],
+    ["a variation selector", "fern\u{FE0F}-moss"],
   ])("%s", (_what, text) => {
     useList("w = fern-moss");
     const words = loadPrivateWords(tempDir())!;
@@ -222,11 +257,16 @@ describe("the same name written another way", () => {
     expect(loadPrivateWords(tempDir())!.scrub("O\u{2019}Hollow, fern")).toBe("redacted-a, redacted-b");
   });
 
+  it("spaces with hidden characters between them", () => {
+    useList("w = Fern & Moss");
+    expect(loadPrivateWords(tempDir())!.scrub("on Fern \u{200B} & \u{FEFF}Moss!")).toBe("on redacted-w!");
+  });
+
   it("stays fast on long text", () => {
     useList("a = \\\\fern\\moss\nb = Fern & Moss");
     const words = loadPrivateWords(tempDir())!;
     const start = Date.now();
-    for (const text of ["\\".repeat(50_000), "Fern ".repeat(10_000), "fern & ".repeat(10_000), " ".repeat(50_000)]) words.scrubWithPaths(text);
+    for (const text of ["\\".repeat(50_000), "Fern ".repeat(10_000), "fern & ".repeat(10_000), " ".repeat(50_000), "Fern" + "\u{FEFF}".repeat(20_000), "Fern" + " \u{200B}".repeat(20_000)]) words.scrubWithPaths(text);
     expect(Date.now() - start).toBeLessThan(3000);
   });
 });
@@ -264,6 +304,7 @@ describe("placeholders are stable and reveal nothing (AC-2)", () => {
     ["a word inside the placeholder prefix", "a = redact", 1],
     ["a word that is too short", "a = pc", 1],
     ["a line without a label", "HOLLOWPINE", 1],
+    ["a word that is part of the path placeholder", "a = path", 1],
     ["a word in quotes", 'a = "hollowpine"', 1],
     ["a comment behind a word", "a = hollowpine # laptop", 1],
     ["a label that is not plain", "PC 1 = hollowpine", 1],
