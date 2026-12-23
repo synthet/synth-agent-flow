@@ -420,6 +420,23 @@ describe("hooks", () => {
       ws.close();
     });
 
+    it("another session is told to stop, and that a new loop replaces the one it cannot resume (af-l5opp)", () => {
+      const { ws } = armed(2);
+      startLoop(ws, { max: 2, label: "agent-ok", actor: ACTOR });
+      stopLoop(ws, ACTOR, "needs-human");
+      let error: any;
+      try {
+        resumeLoop(ws, "claude:bbbbbbbb");
+      } catch (e) {
+        error = e;
+      }
+      expect(error).toMatchObject({ code: "NOT_OWNER" });
+      expect(error.message).toContain(ACTOR);
+      expect(error.nextSteps.join(" ")).toMatch(/^report which session armed the loop and stop; only the user .*replaces/);
+      expect(readLoop(ws)).toMatchObject({ active: false, actor: ACTOR });
+      ws.close();
+    });
+
     describe("armed by a human, so it names no session (af-l6fpw)", () => {
       const OTHER = "bbbbbbbb-1111-2222";
       const byHuman = (max: number) => {

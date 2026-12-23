@@ -54,7 +54,7 @@ export function resumeLoop(ws: Workspace, actor: string): LoopState {
   // The Stop hook counts the tickets of the session it runs in, so another agent session would get the full budget.
   if (loop.actor && loop.actor !== actor && actorKind(actor) === "agent") {
     throw new FlowError("NOT_OWNER", `the loop was armed by ${loop.actor}; ${actor} cannot resume it`, {
-      nextSteps: ["ask the user for a new budget, then: agent-flow loop start --max <N>"],
+      nextSteps: ["report which session armed the loop and stop; only the user can decide on a new one, which replaces it: agent-flow loop start --max <N>"],
     });
   }
   const done = loopTicketsDone(ws, loop, loop.actor ?? actor);
