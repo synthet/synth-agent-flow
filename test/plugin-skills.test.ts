@@ -51,8 +51,9 @@ it("the loop skill resumes the loop after an unblock, so the rest of the budget 
   // The answer the agent may get, in one place; and an older CLI is no reason for a new full budget.
   expect(text).toMatch(/If they decline or don't answer, report the blocker and stop; if they accept, run/);
   expect(text).toMatch(/usage error.*don't fall back to `loop start`/);
-  expect(text).toMatch(/`loop run` has no resume.*lease/);
-  expect(text).toMatch(/leaves 0.*unfinished/);
+  // The budget first: nobody should wait for a lease and then find nothing left to spend.
+  expect(text).toMatch(/`loop run` has no resume.*leaves 0.*unfinished.*wait until.*lease.*Tell the user/);
+  expect(text).toMatch(/`NOT_OWNER`.*another session/);
 });
 
 describe("retro skill", () => {
