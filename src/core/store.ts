@@ -1669,7 +1669,8 @@ export class FlowStore {
    * imported ticket has its key. Of two tickets in the snapshot that claim a key, the one created first keeps it on every
    * PC, and the other only gives it up. Both are listed in `takeovers`; two tickets that swap keys lose none.
    * Giving up a key moves `updated_at` by 1 ms and leaves `version` alone: enough to replace the same copy with the old
-   * key on another PC, and never enough to replace a real change there.
+   * key on another PC, and never enough to replace a real change there. Earlier versions did not mark it: a local row without
+   * a key that otherwise equals its snapshot row claims the key again, by the same rule.
    * A link to a ticket that is neither here nor in the snapshot is kept in `pending_deps` and listed in `pending_links`; the
    * import that brings that ticket restores it, also when the linking ticket's own row is skipped or missing then.
    * Keys, branches and the like that differ from the local copy only by replaced private words keep the local text. When
@@ -1708,6 +1709,7 @@ export class FlowStore {
       // Decide before writing: a line that a later one supersedes must not take a key or remove a ticket.
       const states = new Map<string, CopyState>();
       const winners = new Map<string, Record<string, unknown>>();
+      const unmarked = new Map<string, string>();
       for (const r of records) {
         const id = String(r.id);
         const incoming = recordState(r);
@@ -1718,6 +1720,8 @@ export class FlowStore {
           if (verdict === "conflict") conflicts.push({ id, kept: side(current), incoming: side(incoming) });
           if (verdict !== "replace") {
             skipped++;
+            const key = localKey(id, (r.external_key as string | null) ?? null);
+            if (key && !localKeys.has(id) && incoming.version === current.version && incoming.updated_at === current.updated_at) unmarked.set(id, key);
             continue;
           }
           updated++;
@@ -1726,6 +1730,14 @@ export class FlowStore {
         winners.set(id, r);
       }
       const written = new Set<string>();
+      type Holder = { id: string; version: number; created_at: number; updated_at: number };
+      const holderOf = (key: string | null, id: string) =>
+        this.db.prepare("SELECT id, version, created_at, updated_at FROM tickets WHERE external_key = ? AND id <> ?").get(key, id) as Holder | undefined;
+      const clearKey = (id: string) => this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(id);
+      const giveUp = (id: string, key: string) => takeovers.set(id, { id, external_key: key, by: "", removed: false, links: [] });
+      /** Which of two tickets keeps a key: the same answer on every PC, whatever changed since. */
+      const keepsKey = (a: { id: string; created_at: number }, b: { id: string; created_at: number }) =>
+        a.created_at !== b.created_at ? a.created_at < b.created_at : a.id < b.id;
       for (const [id, r] of winners) {
         const updatedAt = Date.parse(String(r.updated_at));
         const current = this.db.prepare("SELECT owner, branch, spec_ref, pr_url, labels, scope_paths FROM tickets WHERE id = ?").get(id) as
@@ -1770,12 +1782,8 @@ export class FlowStore {
         };
         const cols = Object.keys(values);
         const key = values.external_key as string | null;
-        const holder = this.db.prepare("SELECT id, version, created_at, updated_at FROM tickets WHERE external_key = ? AND id <> ?").get(key, id) as
-          | { id: string; version: number; created_at: number; updated_at: number }
-          | undefined;
+        const holder = holderOf(key, id);
         if (key && holder) {
-          const giveUp = (loser: string) => takeovers.set(loser, { id: loser, external_key: key, by: "", removed: false, links: [] });
-          const createdAt = Number(values.created_at);
           if (!inSnapshot.has(holder.id)) {
             // A local copy of this ticket under another id.
             const links = (this.db
@@ -1789,13 +1797,13 @@ export class FlowStore {
             takeovers.set(holder.id, { id: holder.id, external_key: key, by: "", removed: true, links });
           } else if (winners.has(holder.id) && !written.has(holder.id)) {
             // Its own line is still to come and says which key it has.
-            this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
-          } else if (holder.created_at < createdAt || (holder.created_at === createdAt && holder.id < id)) {
+            clearKey(holder.id);
+          } else if (keepsKey(holder, { id, created_at: Number(values.created_at) })) {
             values.external_key = null;
-            giveUp(id);
+            giveUp(id, key);
           } else {
-            this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
-            giveUp(holder.id);
+            clearKey(holder.id);
+            giveUp(holder.id, key);
           }
         }
         // Update in place: REPLACE deletes the row first, and the cascade drops every other ticket's link to it.
@@ -1823,6 +1831,20 @@ export class FlowStore {
           this.db.prepare("INSERT OR IGNORE INTO pending_deps (ticket_id, depends_on, kind, created_at) VALUES (?,?,?,?)").run(id, d.id, d.kind, this.now());
         }
         written.add(id);
+      }
+      for (const [id, key] of unmarked) {
+        if (written.has(id)) continue;
+        const holder = holderOf(key, id);
+        const own = this.db.prepare("SELECT id, created_at FROM tickets WHERE id = ?").get(id) as { id: string; created_at: number };
+        // A holder the snapshot lacks stays: this old row is no reason to remove it.
+        if (holder && (!inSnapshot.has(holder.id) || keepsKey(holder, own))) continue;
+        if (holder) {
+          clearKey(holder.id);
+          giveUp(holder.id, key);
+        }
+        this.db.prepare("UPDATE tickets SET external_key = ? WHERE id = ?").run(key, id);
+        skipped--;
+        updated++;
       }
       for (const t of takeovers.values()) {
         t.by = (this.db.prepare("SELECT id FROM tickets WHERE external_key = ?").get(t.external_key) as { id: string }).id;

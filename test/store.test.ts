@@ -631,6 +631,60 @@ describe("snapshot import precedence", () => {
       expect(pc1.importSnapshot(merged, "system:test")).toMatchObject({ updated: 0, takeovers: [] });
       expect(pc1.exportSnapshot()).toBe(settled);
     });
+
+    describe("a key given up before give-ups moved updated_at", () => {
+      /** An import of an earlier version cleared the key and left the rest of the row as it was. */
+      const clearKey = (store: FlowStore, id: string) => store.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(id);
+      const cross = (pc1: FlowStore, pc2: FlowStore) => {
+        const [one, two] = [pc1.exportSnapshot(), pc2.exportSnapshot()];
+        pc1.importSnapshot(two, "system:test");
+        pc2.importSnapshot(one, "system:test");
+      };
+      const pair = () => made({ title: "Older", external_key: "K" }, { title: "Newer", external_key: "K" });
+
+      it("two PCs that gave the key to different tickets agree again", () => {
+        const [older, newer] = pair();
+        const [pc1, pc2] = [withRows({ ...older, external_key: null }, newer), withRows(older, { ...newer, external_key: null })];
+        cross(pc1, pc2);
+        cross(pc1, pc2);
+        expect(keys(pc1)).toEqual({ [older.id]: "K", [newer.id]: null });
+        expect(pc2.exportSnapshot()).toBe(pc1.exportSnapshot());
+      });
+
+      it("the key is not lost when the other PC has only the older ticket", () => {
+        const [older, newer] = pair();
+        const [pc1, pc2] = [withRows({ ...older, external_key: null }, newer), withRows(older)];
+        cross(pc1, pc2);
+        cross(pc1, pc2);
+        expect(keys(pc1)).toEqual({ [older.id]: "K", [newer.id]: null });
+        expect(pc2.exportSnapshot()).toBe(pc1.exportSnapshot());
+      });
+
+      it("takes a free key back, and counts and records it as an update", () => {
+        const [t] = made({ title: "T", external_key: "K" });
+        const store = withRows(t);
+        clearKey(store, t.id);
+        expect(store.importSnapshot(text(t), "system:test")).toMatchObject({ updated: 1, skipped: 0, takeovers: [] });
+        expect(byId(store, t.id)).toEqual(t);
+        expect(store.events({}).filter((e) => e.action === "snapshot.imported")).toHaveLength(2);
+      });
+
+      it("does not take the key from a local ticket that the file lacks, or remove it", () => {
+        const [older, newer] = pair();
+        const store = withRows({ ...older, external_key: null }, newer);
+        expect(store.importSnapshot(text(older), "system:test")).toMatchObject({ updated: 0, skipped: 1, takeovers: [] });
+        expect(keys(store)).toEqual({ [older.id]: null, [newer.id]: "K" });
+      });
+
+      it("a copy from before a marked give-up does not take the key back", () => {
+        const [older, newer] = pair();
+        const store = withRows(newer);
+        store.importSnapshot(text(older, newer), "system:test");
+        clearKey(store, older.id);
+        expect(store.importSnapshot(text(newer), "system:test")).toMatchObject({ updated: 0, skipped: 1 });
+        expect(byId(store, newer.id).external_key).toBeNull();
+      });
+    });
   });
 
   it("keeps the normal cases: same version newer wins, equal keeps local, lower version loses", () => {
