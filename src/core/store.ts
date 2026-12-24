@@ -1720,8 +1720,8 @@ export class FlowStore {
           if (verdict === "conflict") conflicts.push({ id, kept: side(current), incoming: side(incoming) });
           if (verdict !== "replace") {
             skipped++;
-            const key = localKey(id, (r.external_key as string | null) ?? null);
-            if (key && !localKeys.has(id) && incoming.version === current.version && incoming.updated_at === current.updated_at) unmarked.set(id, key);
+            const same = incoming.version === current.version && incoming.updated_at === current.updated_at;
+            if (same && !localKeys.has(id) && r.external_key && typeof r.external_key === "string") unmarked.set(id, localKey(id, r.external_key)!);
             continue;
           }
           updated++;
@@ -1773,7 +1773,7 @@ export class FlowStore {
           branch: text("branch"),
           github_issue: (r.github_issue as number | null) ?? null,
           pr_url: text("pr_url"),
-          external_key: localKey(id, (r.external_key as string | null) ?? null),
+          external_key: localKey(id, (r.external_key as string | null) || null), // an empty key is no key
           created_by: String(r.created_by ?? actor),
           created_at: ms(r.created_at) ?? this.now(),
           updated_at: updatedAt || this.now(),

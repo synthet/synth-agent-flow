@@ -632,6 +632,21 @@ describe("snapshot import precedence", () => {
       expect(pc1.exportSnapshot()).toBe(settled);
     });
 
+    it("an empty key is no key: it neither fails the import nor removes a ticket", () => {
+      const [x, a, b] = made({ title: "X" }, { title: "A" }, { title: "B" }).map((r) => ({ ...r, external_key: "" }));
+      const store = withRows(x);
+      store.db.prepare("UPDATE tickets SET external_key = '' WHERE id = ?").run(x.id); // as an earlier import stored it
+      expect(store.importSnapshot(text(a, b), "system:test")).toMatchObject({ inserted: 2, takeovers: [] });
+      expect(keys(store)).toEqual({ [x.id]: "", [a.id]: null, [b.id]: null });
+    });
+
+    it("skips an unchanged row whose key is not text, as before", () => {
+      const [t] = made({ title: "T" });
+      const store = withRows(t);
+      expect(store.importSnapshot(text({ ...t, external_key: 5 }), "system:test")).toMatchObject({ updated: 0, skipped: 1 });
+      expect(byId(store, t.id)).toEqual(t);
+    });
+
     describe("a key given up before give-ups moved updated_at", () => {
       /** An import of an earlier version cleared the key and left the rest of the row as it was. */
       const clearKey = (store: FlowStore, id: string) => store.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(id);
