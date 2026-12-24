@@ -11,7 +11,7 @@ import { newTicketId } from "./ids.js";
 import { PLACEHOLDER_PREFIX, scrubRow, type PrivateWords } from "./private-words.js";
 import { scrubMachinePaths } from "./redact.js";
 import { isBranchName, token } from "./render.js";
-import { compareCopies, mergeSnapshot, recordState, type ImportConflict, type RemovedTicket, type SnapshotMerge, type SnapshotRow } from "./snapshot-merge.js";
+import { compareCopies, mergeSnapshot, recordState, type CopyState, type ImportConflict, type RemovedTicket, type SnapshotMerge, type SnapshotRow } from "./snapshot-merge.js";
 import { RULES, canTransition, type Action } from "./states.js";
 import type {
   AcceptanceCriterion,
@@ -39,15 +39,15 @@ const ACTIVE: Status[] = ["claimed", "in_progress"];
 const CLOSED: Status[] = ["done", "cancelled"];
 
 export type { ImportConflict };
-/** A local ticket that lost its `external_key` to another ticket in an imported snapshot. */
+/** A ticket that lost its `external_key` to another ticket in an import: a local one, or one in the snapshot. */
 export interface ImportTakeover {
   id: string;
   external_key: string;
-  /** The ticket that holds the key now. */
+  /** The ticket that holds the key when the import ends. */
   by: string;
   /** True: the local ticket is not in the snapshot and was replaced. False: it was kept, without the key. */
   removed: boolean;
-  /** Links from and to a removed ticket, which went with it. */
+  /** Links from and to a removed ticket. One that an imported ticket still has is also in `pending_links`. */
   links: ImportLink[];
 }
 /** `from` depends on `to`. */
@@ -1664,9 +1664,12 @@ export class FlowStore {
    * `updated_at`. A done or cancelled ticket is never replaced by an open copy: that would undo a close
    * without a reopen, so it is kept and listed in `conflicts`. A closed copy replaces an open row of the same or a
    * lower version; an open row with a higher version (maybe a reopen here) is kept and the close is listed in
-   * `conflicts`. An `external_key` belongs to one ticket: when an imported ticket takes it from a local one, a local
-   * ticket that is also in the snapshot only gives up the key, and one that is not is removed with its links. Both are
-   * listed in `takeovers`, unless the ticket's own record then sets its new key (two tickets that swap keys).
+   * `conflicts`. When the snapshot has several lines for a ticket, only the one that wins is applied.
+   * An `external_key` belongs to one ticket: a local ticket that is not in the snapshot is removed with its links when an
+   * imported ticket has its key. Of two tickets in the snapshot that claim a key, the one created first keeps it on every
+   * PC, and the other only gives it up. Both are listed in `takeovers`; two tickets that swap keys lose none.
+   * Giving up a key moves `updated_at` by 1 ms and leaves `version` alone: enough to replace the same copy with the old
+   * key on another PC, and never enough to replace a real change there.
    * A link to a ticket that is neither here nor in the snapshot is kept in `pending_deps` and listed in `pending_links`; the
    * import that brings that ticket restores it, also when the linking ticket's own row is skipped or missing then.
    * Keys, branches and the like that differ from the local copy only by replaced private words keep the local text. When
@@ -1702,12 +1705,31 @@ export class FlowStore {
     const takeovers = new Map<string, ImportTakeover>();
     const removedCopies = new Map<string, { id: string; version: number; updated_at: number }>();
     return this.tx(() => {
-      const written = new Set<string>();
+      // Decide before writing: a line that a later one supersedes must not take a key or remove a ticket.
+      const states = new Map<string, CopyState>();
+      const winners = new Map<string, Record<string, unknown>>();
       for (const r of records) {
         const id = String(r.id);
+        const incoming = recordState(r);
+        const current = states.get(id) ?? (this.db.prepare("SELECT updated_at, version, status FROM tickets WHERE id = ?").get(id) as CopyState | undefined);
+        if (current) {
+          const verdict = compareCopies(current, incoming);
+          const side = (c: CopyState) => ({ status: c.status, version: c.version });
+          if (verdict === "conflict") conflicts.push({ id, kept: side(current), incoming: side(incoming) });
+          if (verdict !== "replace") {
+            skipped++;
+            continue;
+          }
+          updated++;
+        } else inserted++;
+        states.set(id, { ...incoming, updated_at: incoming.updated_at || this.now() });
+        winners.set(id, r);
+      }
+      const written = new Set<string>();
+      for (const [id, r] of winners) {
         const updatedAt = Date.parse(String(r.updated_at));
-        const current = this.db.prepare("SELECT updated_at, version, status, owner, branch, spec_ref, pr_url, labels, scope_paths FROM tickets WHERE id = ?").get(id) as
-          | ({ updated_at: number; version: number; status: Status; labels: string; scope_paths: string } & Record<"owner" | "branch" | "spec_ref" | "pr_url", string | null>)
+        const current = this.db.prepare("SELECT owner, branch, spec_ref, pr_url, labels, scope_paths FROM tickets WHERE id = ?").get(id) as
+          | ({ labels: string; scope_paths: string } & Record<"owner" | "branch" | "spec_ref" | "pr_url", string | null>)
           | undefined;
         const text = (field: "owner" | "branch" | "spec_ref" | "pr_url") => {
           const incoming = (r[field] as string | null) ?? null;
@@ -1717,15 +1739,6 @@ export class FlowStore {
           const incoming = r[field] ?? [];
           return JSON.stringify(current ? keepLocal(json<unknown>(current[field], []), incoming) : incoming);
         };
-        if (current) {
-          const { version, status } = recordState(r);
-          const verdict = compareCopies(current, { version, status, updated_at: updatedAt });
-          if (verdict === "conflict") conflicts.push({ id, kept: { status: current.status, version: current.version }, incoming: { version, status } });
-          if (verdict !== "replace") {
-            skipped++;
-            continue;
-          }
-        }
         const ms = (v: unknown) => (typeof v === "string" ? Date.parse(v) || null : null);
         const values: Record<string, SQLInputValue> = {
           id,
@@ -1756,30 +1769,35 @@ export class FlowStore {
           version: Number(r.version ?? 1),
         };
         const cols = Object.keys(values);
-        // The imported ticket takes over its external_key from a local ticket with another id.
-        const found = this.db.prepare("SELECT id, external_key, version, updated_at FROM tickets WHERE external_key = ? AND id <> ?").get(values.external_key, id) as
-          | { id: string; external_key: string; version: number; updated_at: number }
+        const key = values.external_key as string | null;
+        const holder = this.db.prepare("SELECT id, version, created_at, updated_at FROM tickets WHERE external_key = ? AND id <> ?").get(key, id) as
+          | { id: string; version: number; created_at: number; updated_at: number }
           | undefined;
-        if (found) {
-          const holder = { id: found.id, external_key: found.external_key };
-          // A ticket the snapshot also has is a different ticket, not a local copy of this one: deleting it would drop links to it.
-          const removed = !inSnapshot.has(holder.id);
-          const links = removed
-            ? (this.db
-                .prepare(
-                  `SELECT ticket_id AS "from", depends_on AS "to", kind FROM deps WHERE ticket_id = ? OR depends_on = ?
-                   UNION SELECT ticket_id, depends_on, kind FROM pending_deps WHERE ticket_id = ? ORDER BY 1, 2, 3`,
-                )
-                .all(holder.id, holder.id, holder.id) as unknown as ImportLink[]).map((l) => ({ ...l }))
-            : [];
-          if (removed) {
+        if (key && holder) {
+          const giveUp = (loser: string) => takeovers.set(loser, { id: loser, external_key: key, by: "", removed: false, links: [] });
+          const createdAt = Number(values.created_at);
+          if (!inSnapshot.has(holder.id)) {
+            // A local copy of this ticket under another id.
+            const links = (this.db
+              .prepare(
+                `SELECT ticket_id AS "from", depends_on AS "to", kind FROM deps WHERE ticket_id = ? OR depends_on = ?
+                 UNION SELECT ticket_id, depends_on, kind FROM pending_deps WHERE ticket_id = ?`,
+              )
+              .all(holder.id, holder.id, holder.id) as unknown as ImportLink[]).map((l) => ({ ...l }));
             this.db.prepare("DELETE FROM tickets WHERE id = ?").run(holder.id);
-            removedCopies.set(holder.id, { id: holder.id, version: found.version, updated_at: found.updated_at });
-          } else this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
-          takeovers.set(holder.id, { ...holder, by: id, removed, links });
+            removedCopies.set(holder.id, { id: holder.id, version: holder.version, updated_at: holder.updated_at });
+            takeovers.set(holder.id, { id: holder.id, external_key: key, by: "", removed: true, links });
+          } else if (winners.has(holder.id) && !written.has(holder.id)) {
+            // Its own line is still to come and says which key it has.
+            this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
+          } else if (holder.created_at < createdAt || (holder.created_at === createdAt && holder.id < id)) {
+            values.external_key = null;
+            giveUp(id);
+          } else {
+            this.db.prepare("UPDATE tickets SET external_key = NULL WHERE id = ?").run(holder.id);
+            giveUp(holder.id);
+          }
         }
-        // This record sets the ticket's own key, so a key it gave up earlier in this import is not a loss.
-        takeovers.delete(id);
         // Update in place: REPLACE deletes the row first, and the cascade drops every other ticket's link to it.
         this.db
           .prepare(
@@ -1805,8 +1823,17 @@ export class FlowStore {
           this.db.prepare("INSERT OR IGNORE INTO pending_deps (ticket_id, depends_on, kind, created_at) VALUES (?,?,?,?)").run(id, d.id, d.kind, this.now());
         }
         written.add(id);
-        if (current) updated++;
-        else inserted++;
+      }
+      for (const t of takeovers.values()) {
+        t.by = (this.db.prepare("SELECT id FROM tickets WHERE external_key = ?").get(t.external_key) as { id: string }).id;
+        if (!t.removed) {
+          this.db.prepare("UPDATE tickets SET updated_at = updated_at + 1 WHERE id = ?").run(t.id);
+          continue;
+        }
+        // Links to it from an applied line are pending now, whichever came first; a link that line dropped is not lost.
+        const still = this.db.prepare('SELECT ticket_id AS "from", depends_on AS "to", kind FROM pending_deps WHERE depends_on = ?').all(t.id) as unknown as ImportLink[];
+        const order = (l: ImportLink) => `${l.from} ${l.to} ${l.kind}`;
+        t.links = [...t.links.filter((l) => l.from === t.id || !written.has(l.from)), ...still.map((l) => ({ ...l }))].sort((a, b) => (order(a) < order(b) ? -1 : 1));
       }
       const { pending_links, resolved } = this.resolvePendingDeps();
       // A link that came with its own ticket in this import was never lost, so only older ones count as restored.

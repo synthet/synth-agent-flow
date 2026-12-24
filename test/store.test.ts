@@ -429,8 +429,9 @@ describe("snapshot import precedence", () => {
     const byId = (store: FlowStore, id: string) => parse(store.exportSnapshot()).find((t) => t.id === id);
     /** Tickets a (key K1) and b (key K2), each linked to by an unchanged ticket with every kind of link. */
     function linked() {
-      const { store } = makeStore();
+      const { store, clock } = makeStore();
       const a = store.create({ title: "Ticket a", external_key: "K1" }, H).id;
+      clock.advance(1); // a is the older one, so it keeps a key that both claim
       const b = store.create({ title: "Ticket b", external_key: "K2" }, H).id;
       const links = [a, b].flatMap((to) =>
         (["blocks", "parent", "discovered-from"] as const).map((kind) => {
@@ -489,6 +490,146 @@ describe("snapshot import precedence", () => {
       // The audit log keeps what was removed, too.
       const ev = store.events({}).find((e) => e.action === "snapshot.imported")!;
       expect(ev.payload.takeovers).toEqual(res.takeovers);
+    });
+
+    // af-274p3: the result and the report must not depend on the order of the lines, or on which PC imports.
+    type Rec = { id: string; version: number; updated_at: string; external_key: string | null; title: string };
+    const text = (...rows: Array<Record<string, unknown>>) => rows.map((r) => JSON.stringify(r)).join("\n");
+    /** Rows of new tickets, each created a minute after the one before it, and each on its own PC: `create` reuses a key. */
+    function made(...inputs: Array<{ title: string; external_key?: string }>): Rec[] {
+      const clock = new Clock();
+      return inputs.map((input) => {
+        clock.advance(1);
+        const { store } = makeStore({}, undefined, clock);
+        return byId(store, store.create(input, H).id);
+      });
+    }
+    const withRows = (...rows: Rec[]) => {
+      const { store } = makeStore();
+      store.importSnapshot(text(...rows), "system:test");
+      return store;
+    };
+    const keys = (store: FlowStore) => Object.fromEntries(parse(store.exportSnapshot()).map((r) => [r.id, r.external_key]));
+
+    describe.each([
+      ["the linking ticket first", false],
+      ["the ticket that takes the key first", true],
+    ])("a removed ticket's links, %s", (_name, reverse) => {
+      const file = (...rows: Array<Record<string, unknown>>) => text(...(reverse ? rows.reverse() : rows));
+      /** Local `t` links to `x` (key K). The file has a newer `t`, and `by`, which takes K; it does not have `x`. */
+      function taken() {
+        const { store } = makeStore();
+        const x = store.create({ title: "X", external_key: "K" }, H).id;
+        const t = store.create({ title: "T", depends_on: [x] }, H).id;
+        const row = byId(store, t);
+        const [by] = made({ title: "By", external_key: "K" });
+        return { store, x, by, newer: { ...row, version: row.version + 1 } };
+      }
+
+      it("lists a link that the newer copy of the linking ticket still has", () => {
+        const { store, x, by, newer } = taken();
+        const lost = { from: newer.id, to: x, kind: "blocks" };
+        const res = store.importSnapshot(file(newer, by), "system:test");
+        expect(res.takeovers).toEqual([{ id: x, external_key: "K", by: by.id, removed: true, links: [lost] }]);
+        expect(res.pending_links).toEqual([lost]);
+      });
+
+      it("does not list a link that the newer copy dropped itself", () => {
+        const { store, x, by, newer } = taken();
+        const res = store.importSnapshot(file({ ...newer, deps: [] }, by), "system:test");
+        expect(res.takeovers).toEqual([{ id: x, external_key: "K", by: by.id, removed: true, links: [] }]);
+      });
+
+      it("lists a link from a ticket that is new here", () => {
+        const { store, x, by, newer } = taken();
+        const [fresh] = made({ title: "New" });
+        const res = store.importSnapshot(file({ ...fresh, deps: [{ id: x, kind: "parent" }] }, by), "system:test");
+        expect(res.takeovers[0].links).toHaveLength(2);
+        expect(res.takeovers[0].links).toEqual(expect.arrayContaining([{ from: fresh.id, to: x, kind: "parent" }, { from: newer.id, to: x, kind: "blocks" }]));
+      });
+    });
+
+    it.each([
+      ["older ticket first", false],
+      ["newer ticket first", true],
+    ])("names the ticket that holds the key at the end when two in the file claim it (%s)", (_name, reverse) => {
+      const [x, older, newer] = made({ title: "X", external_key: "K" }, { title: "Older", external_key: "K2" }, { title: "Newer", external_key: "K3" });
+      const store = withRows(x);
+      const claims = [older, newer].map((r) => ({ ...r, external_key: "K" }));
+      const res = store.importSnapshot(text(...(reverse ? claims.reverse() : claims)), "system:test");
+      expect(keys(store)).toEqual({ [older.id]: "K", [newer.id]: null });
+      expect(res.takeovers).toHaveLength(2);
+      expect(res.takeovers).toEqual(expect.arrayContaining([
+        { id: x.id, external_key: "K", by: older.id, removed: true, links: [] },
+        { id: newer.id, external_key: "K", by: older.id, removed: false, links: [] },
+      ]));
+    });
+
+    it("a superseded duplicate line takes no key and removes no ticket", () => {
+      const [x, a] = made({ title: "X", external_key: "K" }, { title: "A", external_key: "K" });
+      const store = withRows(x);
+      const res = store.importSnapshot(text(a, { ...a, version: a.version + 1, external_key: "K2" }), "system:test");
+      expect(res.takeovers).toEqual([]);
+      expect(keys(store)).toEqual({ [x.id]: "K", [a.id]: "K2" });
+    });
+
+    it("names the final holder after duplicate lines, not a ticket whose last line has another key", () => {
+      const [x, a, b] = made({ title: "X", external_key: "K" }, { title: "A", external_key: "K" }, { title: "B", external_key: "K" });
+      const store = withRows(x);
+      const res = store.importSnapshot(text(a, { ...a, version: a.version + 1, external_key: "K2" }, b), "system:test");
+      expect(res.takeovers).toEqual([{ id: x.id, external_key: "K", by: b.id, removed: true, links: [] }]);
+      expect(keys(store)).toEqual({ [a.id]: "K2", [b.id]: "K" });
+    });
+
+    it("a ticket that only gave up its key passes that on to a copy with the same version", () => {
+      const [a, b] = made({ title: "A", external_key: "K" }, { title: "B", external_key: "K" });
+      const [pc1, pc2] = [withRows(b), withRows(b)];
+      expect(pc1.importSnapshot(text(a, b), "system:test").takeovers).toEqual([{ id: b.id, external_key: "K", by: a.id, removed: false, links: [] }]);
+      const gaveUp = byId(pc1, b.id);
+      expect(gaveUp).toMatchObject({ version: b.version, external_key: null });
+      // Only b's own line, so nothing but that line can take the key away.
+      expect(pc2.importSnapshot(text(gaveUp), "system:test").updated).toBe(1);
+      expect(byId(pc2, b.id)).toEqual(gaveUp);
+    });
+
+    it("a real change on another PC beats a copy that only gave up its key", () => {
+      const [a, b] = made({ title: "A", external_key: "K" }, { title: "B", external_key: "K" });
+      const pc1 = withRows(b);
+      pc1.importSnapshot(text(a, b), "system:test");
+      const edited = { ...b, title: "B, edited later", updated_at: new Date(Date.parse(b.updated_at) + 1000).toISOString() };
+      expect(pc1.importSnapshot(text(a, edited), "system:test").updated).toBe(1);
+      expect(byId(pc1, b.id).title).toBe("B, edited later");
+      expect(keys(pc1)).toEqual({ [a.id]: "K", [b.id]: null });
+    });
+
+    it("applies the newer line of a ticket whose key was taken by an earlier line", () => {
+      const [a, b] = made({ title: "A", external_key: "K" }, { title: "B", external_key: "K" });
+      const store = withRows(b);
+      store.importSnapshot(text(a, { ...b, version: b.version + 1, title: "B, newer" }), "system:test");
+      expect(byId(store, b.id)).toMatchObject({ title: "B, newer", version: b.version + 1, external_key: null });
+    });
+
+    it.each([
+      ["a before b", false],
+      ["b before a", true],
+    ])("two PCs that each hold the key on their own ticket agree after importing the same file (%s)", (_name, reverse) => {
+      const [a, b] = made({ title: "A", external_key: "K" }, { title: "B", external_key: "K" });
+      const [pc1, pc2] = [withRows(a), withRows(b)];
+      const merged = text(...(reverse ? [b, a] : [a, b]));
+      pc1.importSnapshot(merged, "system:test");
+      pc2.importSnapshot(merged, "system:test");
+      for (let round = 0; round < 3; round++) {
+        // Crossed: each PC exports before either imports.
+        const [one, two] = [pc1.exportSnapshot(), pc2.exportSnapshot()];
+        pc1.importSnapshot(two, "system:test");
+        pc2.importSnapshot(one, "system:test");
+        expect(keys(pc1)).toEqual({ [a.id]: "K", [b.id]: null });
+        expect(pc2.exportSnapshot()).toBe(pc1.exportSnapshot());
+      }
+      // The old file again changes nothing, so the PCs cannot take turns.
+      const settled = pc1.exportSnapshot();
+      expect(pc1.importSnapshot(merged, "system:test")).toMatchObject({ updated: 0, takeovers: [] });
+      expect(pc1.exportSnapshot()).toBe(settled);
     });
   });
 
