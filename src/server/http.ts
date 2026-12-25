@@ -12,7 +12,7 @@ import { isActorId } from "../core/render.js";
 import { actorKind } from "../core/store.js";
 import type { Verdict } from "../core/types.js";
 import { openWorkspaceAt, type Workspace } from "../core/workspace.js";
-import { APP_CSS, APP_JS, DASHBOARD_HTML, FAVICON_SVG } from "./dashboard.js";
+import { APP_CSS, APP_JS, DASHBOARD_HTML, FAVICON_ICO, FAVICON_SVG } from "./dashboard.js";
 import { attachNotifiers, flushOutbox } from "../integrations/notify.js";
 
 export interface ServeOptions {
@@ -81,14 +81,14 @@ const CSP = [
 ].join("; ");
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
-  const text = typeof body === "string" ? body : JSON.stringify(body);
+  const payload = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   res.writeHead(status, {
     "content-type": typeof body === "string" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8",
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
     ...headers,
   });
-  res.end(text);
+  res.end(payload);
 }
 
 function sendError(res: ServerResponse, err: unknown): void {
@@ -598,9 +598,8 @@ export function startServer(ws: Workspace | null, opts: ServeOptions = {}): Prom
     }
     if (method === "GET" && url.pathname === "/app.js") return send(res, 200, APP_JS, { "content-type": "text/javascript; charset=utf-8" });
     if (method === "GET" && url.pathname === "/app.css") return send(res, 200, APP_CSS, { "content-type": "text/css; charset=utf-8" });
-    if (method === "GET" && (url.pathname === "/favicon.svg" || url.pathname === "/favicon.ico")) {
-      return send(res, 200, FAVICON_SVG, { "content-type": "image/svg+xml", "cache-control": "max-age=86400" });
-    }
+    if (method === "GET" && url.pathname === "/favicon.ico") return send(res, 200, FAVICON_ICO, { "content-type": "image/x-icon", "cache-control": "max-age=86400" });
+    if (method === "GET" && url.pathname === "/favicon.svg") return send(res, 200, FAVICON_SVG, { "content-type": "image/svg+xml", "cache-control": "max-age=86400" });
     if (method === "GET" && url.pathname === "/health") {
       return send(res, 200, { ok: true, last_seq: defaultMount?.ws?.store.lastSeq() ?? 0, workspaces: mounts.size });
     }
