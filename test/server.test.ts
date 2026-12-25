@@ -58,6 +58,21 @@ describe("http server", () => {
     expect((await call("GET", "/app.js", undefined, false)).status).toBe(200);
   });
 
+  it("links favicon.ico only and serves its bytes unchanged", async () => {
+    const { base } = await boot();
+    const page = await (await fetch(`${base}/`)).text();
+    // A linked SVG would win over the ICO and its hand-drawn 16 px image.
+    expect([...page.matchAll(/<link rel="icon" href="([^"]+)"/g)].map((m) => m[1])).toEqual(["/favicon.ico"]);
+    const res = await fetch(`${base}/favicon.ico`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/x-icon");
+    const served = Buffer.from(await res.arrayBuffer());
+    expect(served.equals(readFileSync(path.join(__dirname, "..", "assets", "icons", "out", "favicon.ico")))).toBe(true);
+    const sizes = Array.from({ length: served.readUInt16LE(4) }, (_, i) => served[6 + 16 * i]);
+    expect(sizes).toEqual([16, 32, 48]);
+    expect((await fetch(`${base}/favicon.svg`)).headers.get("content-type")).toBe("image/svg+xml");
+  });
+
   it("requires the bearer token for writes and refuses cross-origin writes", async () => {
     const { call } = await boot();
     expect((await call("POST", "/api/tickets", { title: "nope" }, false)).status).toBe(401);
