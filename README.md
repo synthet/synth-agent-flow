@@ -1,3 +1,5 @@
+<img src="assets/icons/out/png/256.png" width="96" height="96" alt="Synth Agent Flow icon">
+
 # Synth Agent Flow
 
 **Agent-oriented project management.** agent-flow is a ticket tracker built for coding agents. It gives them:
@@ -11,10 +13,10 @@ You can drive it from a **CLI**, an **MCP server**, a **REST/SSE API** and a **w
 ![agent-flow dashboard](docs/images/dashboard-board.png)
 
 It plugs into the sibling projects:
-- [synthet-code-framework](https://github.com/synthet/synthet-code-framework): agent-flow is a **backlog provider**, and it imports `/tasks` `T-n` tables.
-- [synthet-agent-mailbox](https://github.com/synthet/synthet-agent-mailbox): sends **notifications** on claim, review, block and escalation.
-- [synthet-agent-swarm](https://github.com/synthet/synthet-agent-swarm): **multi-harness review votes** on a ticket.
-- [jev-mcp](https://github.com/synthet/jev-mcp): an **advisory evidence check** by Jev on a ticket in review.
+- [Synth Agent Framework](https://github.com/synthet/synth-agent-framework): agent-flow is a **backlog provider**, and it imports `/tasks` `T-n` tables.
+- [Synth Agent Mail](https://github.com/synthet/synth-agent-mail): sends **notifications** on claim, review, block and escalation.
+- [Synth Agent Swarm](https://github.com/synthet/synth-agent-swarm): **multi-harness review votes** on a ticket.
+- [Jev MCP](https://github.com/synthet/jev-mcp): an **advisory evidence check** by Jev on a ticket in review.
 
 ## Why
 
@@ -26,8 +28,8 @@ Agents don't need Kanban columns so much as a deterministic query that returns u
 ## Install
 
 ```bash
-npm install -g github:synthet/synthet-agent-flow     # Node ≥ 22.13
-# or: git clone … && cd synthet-agent-flow && npm install && npm link
+npm install -g github:synthet/synth-agent-flow     # Node ≥ 22.13
+# or: git clone … && cd synth-agent-flow && npm install && npm link
 ```
 
 In your project:
@@ -49,12 +51,12 @@ Then wire up your agent harness. Pick one:
 
 | Harness | How |
 |---|---|
-| Claude Code (recommended) | `/plugin marketplace add synthet/synthet-agent-flow`, then `/plugin install task@synthet-agent-flow` (and optionally `agent-flow-mod@synthet-agent-flow`) |
+| Claude Code (recommended) | `/plugin marketplace add synthet/synth-agent-flow`, then `/plugin install task@synthet-agent-flow` (and optionally `agent-flow-mod@synthet-agent-flow`) |
 | Claude Code without the plugin | `agent-flow install --harness claude [--statusline]` writes the MCP server to `.mcp.json`, the hooks to `.claude/settings.json`, and a CLAUDE.md block |
 | Antigravity (CLI 1.5.30 or App 2.41.1, or later) | From a checkout of this repo: `agy plugin install ./plugin`. See the [plugin README](plugin/README.md#antigravity) |
 | Cursor | `agent-flow install --harness cursor` writes `.cursor/mcp.json` and a `.cursor/rules/agent-flow.mdc` rule |
 | Codex | `agent-flow install --harness codex` writes `~/.codex/config.toml` `[mcp_servers.agent-flow]` and an AGENTS.md block |
-| synthet-code-framework project | `agent-flow install --framework .` adds the backlog-provider doc and the provider-order block |
+| Synth Agent Framework project | `agent-flow install --framework .` adds the backlog-provider doc and the provider-order block |
 
 Every install backs up the files it touches and writes a sha256 receipt. `agent-flow uninstall` restores only the files that are unchanged since the install.
 
@@ -138,9 +140,9 @@ Each import creates an epic plus tickets, and carries over dependencies, scope p
   - `agent-flow github push` mirrors tickets to issues, puts epics' children in as sub-issues, and keeps the status labels current.
   - `github pr <id>` opens a PR whose body starts with `Refs <id>` and includes an AC checklist.
   - `github reconcile` (also run at session start) and the signed `POST /hooks/github` webhook map PR state back: changes requested → reject, merged → done.
-- **synthet-agent-mailbox**: set `mailbox.enabled` and a `scope`. Claim, review, rejection, block, needs-human, done and lease-expiry events are published to the mailbox journal through its MCP server (subscribe, then publish, with idempotency keys). Optionally they also go to a reviewer peer with `agent-mail send`. Delivery runs through a retrying outbox and never blocks a write.
-- **synthet-agent-swarm**: `agent-flow review <id> --swarm` calls the swarm's `swarm_run` tool (mode `review`) to ask the installed harnesses (Codex, Claude Code, Antigravity, …) for read-only verdicts, one per criterion. The strict-majority votes are recorded as a review comment. Auto-approval is opt-in.
-- **jev-mcp**: `agent-flow review <id> --jev` asks Jev, through a jev-mcp checkout, whether each criterion's recorded evidence shows it is met. The answer is an advisory review comment by `system:jev`; Jev never approves, rejects or verifies. `jev.onSubmit` runs it after every submit, and is off by default because each run is a paid call.
+- **Synth Agent Mail**: set `mailbox.enabled` and a `scope`. Claim, review, rejection, block, needs-human, done and lease-expiry events are published to the mailbox journal through its MCP server (subscribe, then publish, with idempotency keys). Optionally they also go to a reviewer peer with `agent-mail send`. Delivery runs through a retrying outbox and never blocks a write.
+- **Synth Agent Swarm**: `agent-flow review <id> --swarm` calls the swarm's `swarm_run` tool (mode `review`) to ask the installed harnesses (Codex, Claude Code, Antigravity, …) for read-only verdicts, one per criterion. The strict-majority votes are recorded as a review comment. Auto-approval is opt-in.
+- **Jev MCP**: `agent-flow review <id> --jev` asks Jev, through a jev-mcp checkout, whether each criterion's recorded evidence shows it is met. The answer is an advisory review comment by `system:jev`; Jev never approves, rejects or verifies. `jev.onSubmit` runs it after every submit, and is off by default because each run is a paid call.
 
 Details: [docs/integrations.md](docs/integrations.md).
 
