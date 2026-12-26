@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { FlowError } from "./errors.js";
 
 /** Schema migrations; append-only. Index = version - 1. */
 const MIGRATIONS: string[] = [
@@ -142,20 +143,43 @@ export function openDatabase(file: string): DatabaseSync {
   if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec("PRAGMA busy_timeout = 10000;");
-  if (file !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;");
-  migrate(db);
+  try {
+    assertNotNewer(db);
+    if (file !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;");
+    migrate(db);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
   return db;
 }
 
+const schemaOf = (db: DatabaseSync) => (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+
+/**
+ * Refuse a database that a newer version has migrated: this code does not know its tables. The plugin runs its own pinned copy, so
+ * an older one can meet a newer database, also while it runs. Hence the check at the opening and again in every write.
+ */
+export function assertNotNewer(db: DatabaseSync): void {
+  const found = schemaOf(db);
+  if (found <= SCHEMA_VERSION) return;
+  throw new FlowError("OUTDATED", `this agent-flow is too old for the project's database (it knows schema ${SCHEMA_VERSION}, the database has ${found}); nothing was changed`, {
+    details: { known: SCHEMA_VERSION, found },
+    nextSteps: [
+      "Claude Code plugin: claude plugin update task@synthet-agent-flow, then restart the session",
+      "installed CLI: npm install -g github:synthet/synth-agent-flow",
+    ],
+  });
+}
+
 function migrate(db: DatabaseSync): void {
-  const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  let version = row.user_version;
+  let version = schemaOf(db);
   while (version < MIGRATIONS.length) {
     db.exec("BEGIN IMMEDIATE");
     try {
       // Re-check under the write lock: another process may have migrated meanwhile.
-      const now = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+      const now = schemaOf(db);
       if (now > version) {
         db.exec("COMMIT");
         version = now;
@@ -170,4 +194,5 @@ function migrate(db: DatabaseSync): void {
       throw err;
     }
   }
+  assertNotNewer(db); // a newer version can have migrated while this one waited for the lock
 }
