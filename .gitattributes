@@ -1,3 +1,5 @@
 .agent-flow/tickets.jsonl text eol=lf merge=union
 *.cmd text eol=crlf
 bin/*.js text eol=lf
+# Built by scripts/build-plugin-app.mjs. Shipped as it is, so no line-ending changes and no diff noise.
+plugin/app/** text=auto eol=lf linguist-generated
