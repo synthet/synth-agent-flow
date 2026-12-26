@@ -106,6 +106,7 @@ function sendError(res: ServerResponse, err: unknown): void {
     CYCLE: 422,
     NOT_OWNER: 403,
     NOT_CLAIM_HOME: 403,
+    OUTDATED: 409,
     UNAUTHORIZED: 401,
     CONFIRMATION_REQUIRED: 428,
   };

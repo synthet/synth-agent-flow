@@ -18,6 +18,7 @@ export type FlowErrorCode =
   | "EXTERNAL_FAILURE"
   | "UNAUTHORIZED"
   | "NOT_CLAIM_HOME"
+  | "OUTDATED"
   | "INTERNAL";
 
 export interface FlowErrorShape {

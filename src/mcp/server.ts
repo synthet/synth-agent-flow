@@ -97,6 +97,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       // List the project in the user-level registry, so the one dashboard hub shows every project an agent works in.
       registerQuietly(ws.paths.root);
     }
+    ws.store.assertCurrent();
     return ws;
   };
   const who = (a?: string) => {

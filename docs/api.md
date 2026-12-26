@@ -6,7 +6,7 @@ All surfaces share one service layer and one error envelope:
 { "error": { "code": "CLAIM_CONFLICT", "message": "…", "details": {}, "retryable": true, "next_steps": ["…"] } }
 ```
 
-Codes are `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_TRANSITION`, `CLAIM_CONFLICT`, `NOT_OWNER`, `WIP_LIMIT`, `BLOCKED_BY_DEPENDENCY`, `GATE_FAILED`, `CYCLE`, `VERSION_CONFLICT`, `NOT_INITIALIZED`, `CONFIRMATION_REQUIRED`, `EXTERNAL_FAILURE`, `UNAUTHORIZED`, `NOT_CLAIM_HOME` and `INTERNAL`.
+Codes are `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_TRANSITION`, `CLAIM_CONFLICT`, `NOT_OWNER`, `WIP_LIMIT`, `BLOCKED_BY_DEPENDENCY`, `GATE_FAILED`, `CYCLE`, `VERSION_CONFLICT`, `NOT_INITIALIZED`, `CONFIRMATION_REQUIRED`, `EXTERNAL_FAILURE`, `UNAUTHORIZED`, `NOT_CLAIM_HOME`, `OUTDATED` (a newer version has changed the project's database: update this one) and `INTERNAL`.
 
 ## CLI
 

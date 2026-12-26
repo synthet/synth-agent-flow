@@ -4,7 +4,7 @@ import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { canonical } from "./canonical.js";
 import { currentHost, LANES, PRIORITIES, sameHost, STATUSES, TICKET_TYPES, type FlowConfig, type Status } from "./config.js";
-import { openDatabase } from "./db.js";
+import { assertNotNewer, openDatabase } from "./db.js";
 import { FlowError } from "./errors.js";
 import { renameWithRetry } from "./fsutil.js";
 import { newTicketId } from "./ids.js";
@@ -227,6 +227,11 @@ export class FlowStore {
     this.db.close();
   }
 
+  /** For a long-running process: throws when a newer version has migrated the database since it was opened. */
+  assertCurrent(): void {
+    assertNotNewer(this.db);
+  }
+
   onEvent(listener: EventListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -248,6 +253,7 @@ export class FlowStore {
     this.depth = 1;
     let result: T;
     try {
+      assertNotNewer(this.db);
       result = fn();
       this.db.exec("COMMIT");
     } catch (err) {
