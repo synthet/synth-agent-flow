@@ -11,6 +11,7 @@ import { claudeActor, isInitialized, openWorkspace, type Workspace } from "../co
 import { execFileSync } from "node:child_process";
 import { attachNotifiers, flushOutbox } from "../integrations/notify.js";
 import { maybeReconcile } from "../integrations/github.js";
+import { certainlySilent, CLAIM_RE, clearQuiet, DANGEROUS, GH_PR_CREATE_RE, GIT_COMMIT_RE, GIT_PUSH_RE, markQuiet, RM_R_RE } from "./gate.js";
 
 /**
  * Claude Code hook handlers (`agent-flow hook <event>`).
@@ -193,13 +194,6 @@ function sessionStart(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): 
   return json({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: lines.join("\n") } });
 }
 
-const DANGEROUS: Array<{ re: RegExp; why: string }> = [
-  { re: /\bgit\s+push\b[^|;&]*\s(--force(?!-with-lease)|-f\b|\+\S+)/, why: "force-push rewrites shared history; use --force-with-lease on your own ticket branch if you must" },
-  { re: /\bgit\s+branch\s+-D\s+(main|master|develop)\b/, why: "deleting a protected branch" },
-  { re: /\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+(\/|~|\$HOME)(\s|$|\/\s|\/\*)/, why: "recursive delete of / or home" },
-  { re: /\bgit\s+(reset\s+--hard\s+origin\/(main|master)|clean\s+-[a-z]*x)/, why: "discards work irreversibly" },
-];
-
 function preTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookResult {
   if (input.tool_name !== "Bash") return SILENT;
   const command = String((input.tool_input as { command?: unknown } | undefined)?.command ?? "");
@@ -211,14 +205,14 @@ function preTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookR
   const cwd = input.cwd ?? process.cwd();
   // Remember HEAD before a commit, so post-tool can tell a real commit from a failed one.
   if (GIT_COMMIT_RE.test(command)) ws.store.setKv(preHeadKey(input), gitHead(cwd) ?? "");
-  if (/\bgit\s+push\b/.test(command)) {
+  if (GIT_PUSH_RE.test(command)) {
     const explicit = new RegExp(`\\bgit\\s+push\\b[^|;&]*\\s(\\S+:)?(refs/heads/)?${def}(\\s|$)`).test(command);
     const onDefault = currentBranch(cwd) === def && !/\s[\w/.-]+:[\w/.-]+/.test(command) && !/--set-upstream|-u\s/.test(command);
     if (explicit || (onDefault && /\bgit\s+push\s*($|origin\s*$)/.test(command.trim()))) {
       return deny(`direct pushes to ${def} are not allowed; push your ticket branch and open a PR (Refs <ticket-id>)`);
     }
   }
-  if (/\b(agent-flow|af)\s+claim\b/.test(command)) {
+  if (CLAIM_RE.test(command)) {
     const actor = hookActor(input, env);
     const mine = ws.store.list({ owner: actor, status: ["claimed", "in_progress"] });
     if (mine.length >= ws.config.wip.perAgent) {
@@ -235,9 +229,6 @@ function preTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): HookR
   }
   return SILENT;
 }
-
-/** Every "rm -r <path>" in a command. A lookahead, so that the outer match of "rm -r $(rm -r /x)" does not swallow the inner one. */
-const RM_R_RE = /(?=\brm\s+-[a-z]*r[a-z]*\s+([^\s;&|]+))/g;
 
 /** Plain words and the separators && || ; | and newline. Quotes, $, backticks, redirects, globs, backslashes and the like are not parsed here. */
 const PLAIN_COMMAND_RE = /^[\w .\/:=@%+,\-\t\n;&|]*$/;
@@ -287,9 +278,6 @@ function canonicalPath(p: string): string {
   }
 }
 
-const GIT_COMMIT_RE = /\bgit\s+commit\b/;
-const GH_PR_CREATE_RE = /\bgh\s+pr\s+create\b/;
-
 const preHeadKey = (input: HookInput) => `prehead:${input.session_id ?? "session"}`;
 
 function gitHead(cwd: string): string | null {
@@ -332,7 +320,10 @@ function postTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): Hook
   const actor = hookActor(input, env);
   const command = String((input.tool_input as { command?: unknown } | undefined)?.command ?? "");
   const t = boundTicket(ws, cwd, actor);
-  if (!t || t.owner !== actor) return untrackedNudge(ws, input, cwd, actor, command);
+  if (!t || t.owner !== actor) {
+    markQuiet(input.session_id, cwd, Infinity, env);
+    return untrackedNudge(ws, input, cwd, actor, command);
+  }
   const notes: string[] = [];
   if (input.tool_name === "Bash" && GIT_COMMIT_RE.test(command)) {
     // Bash tool_response has no exit code, so detect a real commit by HEAD moving.
@@ -351,11 +342,15 @@ function postTool(ws: Workspace, input: HookInput, env: NodeJS.ProcessEnv): Hook
   }
   // Heartbeat at most every `hooks.heartbeatMinutes` while the owner is active.
   const key = `hb:${t.id}`;
-  const last = Number(ws.store.getKv(key) ?? 0);
-  if (["claimed", "in_progress"].includes(ws.store.get(t.id).status) && Date.now() - last > ws.config.hooks.heartbeatMinutes * 60_000) {
+  const every = ws.config.hooks.heartbeatMinutes * 60_000;
+  const active = ["claimed", "in_progress"].includes(ws.store.get(t.id).status);
+  let last = Number(ws.store.getKv(key) ?? 0);
+  if (active && Date.now() - last > every) {
     ws.store.heartbeat(t.id, actor);
-    ws.store.setKv(key, String(Date.now()));
+    last = Date.now();
+    ws.store.setKv(key, String(last));
   }
+  markQuiet(input.session_id, cwd, active ? last + every : Infinity, env);
   if (!notes.length) return SILENT;
   return json({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notes.join("\n") } });
 }
@@ -495,8 +490,12 @@ export async function runHook(event: string, stdin: string, env: NodeJS.ProcessE
   }
   const cwd = input.cwd && existsSync(input.cwd) ? input.cwd : process.cwd();
   input.cwd = cwd;
+  if (certainlySilent(event, input, env)) return SILENT;
   const root = resolveRoot(cwd);
-  if (!isInitialized(root)) return SILENT;
+  if (!isInitialized(root)) {
+    if (event === "post-tool") markQuiet(input.session_id, cwd, Infinity, env);
+    return SILENT;
+  }
   let ws: Workspace | null = null;
   try {
     ws = openWorkspace(cwd);
@@ -520,6 +519,7 @@ export async function runHook(event: string, stdin: string, env: NodeJS.ProcessE
       case "pre-compact":
         return preCompactOrEnd(ws, input, env, false);
       case "session-end":
+        clearQuiet(input.session_id, env);
         return preCompactOrEnd(ws, input, env, true);
       default:
         return SILENT;

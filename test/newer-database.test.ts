@@ -100,8 +100,9 @@ describe("a database that a newer version has migrated", () => {
   it("does not stop an agent: hooks fail open and say why, the status line stays empty", async () => {
     const p = project();
     p.migrate();
-    for (const event of ["session-start", "pre-tool", "stop"]) {
-      const res = await runHook(event, JSON.stringify({ cwd: p.dir, session_id: "abcd1234", tool_name: "Bash", tool_input: { command: "ls" } }));
+    // pre-tool opens the database only for a command that it checks.
+    for (const [event, command] of [["session-start", ""], ["pre-tool", "git commit -m x"], ["post-tool", "ls"], ["post-tool", "ls"], ["stop", ""]]) {
+      const res = await runHook(event, JSON.stringify({ cwd: p.dir, session_id: "abcd1234", tool_name: "Bash", tool_input: { command } }));
       expect([event, res.stdout, res.code]).toEqual([event, "{}", 0]);
       expect(res.stderr).toContain("too old");
     }
