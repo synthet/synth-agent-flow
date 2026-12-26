@@ -5,6 +5,7 @@
 - Test: `npm test` (vitest; `test/**/*.test.ts`). Some tests import `dist/` through `bin/agent-flow.js`, so build first.
 - Typecheck: `npm run typecheck`
 - Plugin checks: `claude plugin validate plugin`, `agy plugin validate plugin --strict`, `claude plugin validate mod`, `claude plugin test mod`
+- Plugin's own copy of the CLI: `npm run build:plugin` (esbuild → `plugin/app/`, committed). Run it in the commit that changes the plugin version, not in every pull request; a test fails when the two versions differ
 - Run locally: `node bin/agent-flow.js <command>` (or `npm link`, then `agent-flow`)
 
 ## Layout
@@ -17,7 +18,7 @@
 | `src/hooks/` | Claude Code hook handlers, statusline, snapshot |
 | `src/integrations/` | github, mailbox, swarm, worktree, loop, notify/outbox, install |
 | `src/importers/` | framework `/tasks`, Spec Kit, OpenSpec and local-markdown importers |
-| `plugin/` | One plugin for two programs, sharing `skills/` and `scripts/`. Claude Code: `.claude-plugin/` (manifest, `mcp.json`, `hooks/hooks.json`, `agents/`). Antigravity: `.antigravity-plugin/plugin.json`, `mcp_config.json`, `hooks.json`, `agents/`. Keep Claude Code's files out of the plugin root, or `agy plugin validate --strict` fails; keep the version and the agent instructions the same in both |
+| `plugin/` | One plugin for two programs, sharing `skills/`, `scripts/` and `app/` (built, never edit it by hand). Claude Code: `.claude-plugin/` (manifest, `mcp.json`, `hooks/hooks.json`, `agents/`). Antigravity: `.antigravity-plugin/plugin.json`, `mcp_config.json`, `hooks.json`, `agents/`. Keep Claude Code's files out of the plugin root, or `agy plugin validate --strict` fails; keep the version and the agent instructions the same in both |
 | `mod/` | Claude Code mod (pane, band, status line) |
 | `integrations/synthet-code-framework/` | backlog-provider kit for framework projects |
 | `templates/` | PR body, CLAUDE.md block, Cursor rule, statusline snippet |

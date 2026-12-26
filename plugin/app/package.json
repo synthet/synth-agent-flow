@@ -1,0 +1,8 @@
+{
+  "name": "synthet-agent-flow",
+  "version": "0.1.0",
+  "pluginVersion": "0.4.11",
+  "license": "MIT",
+  "type": "module",
+  "private": true
+}
