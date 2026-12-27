@@ -535,7 +535,7 @@ describe("install", () => {
     const receipt = applyEdits(edits.filter((e) => e.next !== null), receipts, dir);
     expect(receipt.entries).toHaveLength(3);
     const mcp = JSON.parse(readFileSync(path.join(dir, ".mcp.json"), "utf8"));
-    expect(Object.keys(mcp.mcpServers)).toEqual(["other", "agent-flow"]);
+    expect(Object.keys(mcp.mcpServers)).toEqual(["other", "synth-agent-flow"]);
     const settings = JSON.parse(readFileSync(path.join(dir, ".claude", "settings.json"), "utf8"));
     expect(settings.hooks.SessionStart[0].hooks[0].command).toBe("agent-flow hook session-start");
     expect(settings.statusLine.command).toBe("agent-flow statusline");
@@ -549,16 +549,44 @@ describe("install", () => {
     expect(existsSync(path.join(dir, ".claude", "settings.json"))).toBe(false);
   });
 
+  it("adds no second server beside one that is registered under either name", () => {
+    const { dir } = repo();
+    const home = tempDir("af-home-");
+    mkdirSync(path.join(home, ".codex"), { recursive: true });
+    const config = path.join(home, ".codex", "config.toml");
+    const codex = () => planInstall({ harness: "codex", scope: "user", root: dir, home })[0];
+    for (const header of ["[mcp_servers.agent-flow]", '[mcp_servers."agent-flow"]', "[mcp_servers.synth-agent-flow]", '[mcp_servers."synth-agent-flow"]']) {
+      writeFileSync(config, `model = "gpt-5"\n\n${header}\ncommand = "agent-flow"\n`);
+      expect(codex().next, header).toBeNull();
+      expect(codex().description.includes("rename"), header).toBe(!header.includes("synth-"));
+    }
+    for (const other of ["# [mcp_servers.agent-flow]", "[mcp_servers.agent-flow-2]", "[mcp_servers.my-agent-flow]"]) {
+      writeFileSync(config, `${other}\n`);
+      expect(codex().next, other).toContain("\n[mcp_servers.synth-agent-flow]\n");
+    }
+    for (const harness of ["claude", "cursor"] as const) {
+      const file = harness === "claude" ? path.join(dir, ".mcp.json") : path.join(dir, ".cursor", "mcp.json");
+      mkdirSync(path.dirname(file), { recursive: true });
+      for (const name of ["agent-flow", "synth-agent-flow"]) {
+        writeFileSync(file, JSON.stringify({ mcpServers: { [name]: { command: "x" } } }));
+        const edit = planInstall({ harness, scope: "project", root: dir, hooks: false })[0];
+        expect(edit.file).toBe(file);
+        expect(edit.next, `${harness} ${name}`).toBeNull();
+        expect(edit.description.includes("rename"), `${harness} ${name}`).toBe(name === "agent-flow");
+      }
+    }
+  });
+
   it("codex + cursor + framework targets", () => {
     const { dir } = repo();
     const home = tempDir("af-home-");
     mkdirSync(path.join(home, ".codex"), { recursive: true });
     writeFileSync(path.join(home, ".codex", "config.toml"), 'model = "gpt-5"\n');
     const codex = planInstall({ harness: "codex", scope: "user", root: dir, home });
-    expect(codex[0].next).toContain('[mcp_servers.agent-flow]\ncommand = "agent-flow"\nargs = ["mcp"]');
+    expect(codex[0].next).toContain('[mcp_servers.synth-agent-flow]\ncommand = "agent-flow"\nargs = ["mcp"]');
     expect(codex[0].next!.startsWith('model = "gpt-5"\n')).toBe(true);
     const cursor = planInstall({ harness: "cursor", scope: "project", root: dir });
-    expect(JSON.parse(cursor[0].next!).mcpServers["agent-flow"].type).toBe("stdio");
+    expect(JSON.parse(cursor[0].next!).mcpServers["synth-agent-flow"].type).toBe("stdio");
     const project = tempDir("af-fw-");
     mkdirSync(path.join(project, ".agent", "backlog"), { recursive: true });
     writeFileSync(path.join(project, ".agent", "backlog", "README.md"), "# Backlog providers\n");

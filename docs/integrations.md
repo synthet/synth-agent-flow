@@ -142,7 +142,9 @@ To get push-style updates instead of polling, point a GitHub webhook at `/hooks/
 
 - **Claude Code:** use the plugin (recommended) or `agent-flow install --harness claude`. See [README](../README.md#claude-code-integration).
 - **Cursor:** `agent-flow install --harness cursor` adds the MCP server plus an always-on rule.
-- **Codex:** `agent-flow install --harness codex` adds `[mcp_servers.agent-flow]` to `~/.codex/config.toml`. `agent-flow loop run --harness codex` drives `codex exec` with a CLI-only prompt.
+- **Codex:** `agent-flow install --harness codex` adds `[mcp_servers.synth-agent-flow]` to `~/.codex/config.toml`. `agent-flow loop run --harness codex` drives `codex exec` with a CLI-only prompt.
+
+The MCP server is registered as `synth-agent-flow`. An entry with the older name `agent-flow` is the same server: the installer keeps it, adds no second one and says so. To change over, rename the entry by hand, together with the permission rules that name its tools (`mcp__agent-flow__…`).
 
 Every install is additive, backs up each file it touches and writes a receipt. `agent-flow uninstall` restores a file only if its sha256 still matches what the install wrote.
 

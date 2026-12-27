@@ -34,7 +34,7 @@ This plugin connects Claude Code to [agent-flow](https://github.com/synthet/synt
   - PreCompact and SessionEnd record transcript pointers.
   - TaskCompleted is an optional DoD gate.
 - **Agents**: `task:reviewer` (independent AC verification under its own reviewer id; the `task:request-review` skill spawns it with a brief) and `task:planner` (spec → ticket graph).
-- **MCP**: the `agent-flow` server with `flow_*` tools and `flow://workflow/overview`.
+- **MCP**: the `synth-agent-flow` server with `flow_*` tools and `flow://workflow/overview`.
 
 ## Setup
 1. The MCP server needs only Node 22.13 or newer: the plugin has its own copy of the CLI. For the hooks and for `agent-flow` in your shell, install the CLI: `npm i -g github:synthet/synthet-agent-flow`, or clone, then `npm i && npm link`. Set `AGENT_FLOW_BIN` to use a specific build, either as a command (`node /path/bin/agent-flow.js`) or, for paths with spaces, a JSON array (`["node","C:\\agent flow\\bin\\agent-flow.js"]`). Hooks and the MCP server launch through `node` shims, so they work on macOS, Linux and Windows without `sh`. On Windows, npm's `.cmd` shim is resolved to its JS entry.

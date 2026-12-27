@@ -4,7 +4,7 @@ description: Core rules for projects tracked by agent-flow, meaning the repo roo
 capability: "agent-flow ticket workflow rules"
 side_effect_level: local_write
 approval_required: false
-requires_tools: "agent-flow CLI or the agent-flow MCP server (flow_* tools)"
+requires_tools: "agent-flow CLI or the synth-agent-flow MCP server (flow_* tools)"
 output_schema: "Ticket ids and state changes reported inline."
 risk_class: low
 ---
@@ -13,7 +13,7 @@ risk_class: low
 
 The tracker lives in `.agent-flow/`. `flow.db` holds live state and is shared by every worktree. `tickets.jsonl` is the committed snapshot.
 You can drive it two ways, and they behave the same:
-- the MCP tools `flow_*`. **Prefer these when they are connected**, and call them yourself. Read `flow://workflow/overview` once if it isn't in context. Their errors name the next `flow_*` call to make.
+- the MCP tools `flow_*` of the server `synth-agent-flow` (older entries: `agent-flow`). **Prefer these when they are connected**, and call them yourself. Read `flow://workflow/overview` once if it isn't in context. Their errors name the next `flow_*` call to make.
 - the CLI `agent-flow` (alias `af`), shown in brackets below. Add `--json` for machine-readable output. Use it for sessions without the MCP and for commands with no MCP tool (`dod`, `worktree`, `export`, `github`, `serve`).
 
 Don't ask the user to run tracker commands in another shell: make the call yourself.

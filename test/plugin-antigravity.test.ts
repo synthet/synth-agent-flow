@@ -270,8 +270,12 @@ describe("plugin packaging for both programs", () => {
     for (const p of [".mcp.json", "mcp.json", "plugin.json", path.join("hooks", "hooks.json")]) expect(existsSync(path.join(PLUGIN, p)), p).toBe(false);
   });
 
+  it("both manifests register one MCP server, under the name of the repository", () => {
+    for (const servers of [readJson("mcp_config.json").mcpServers, readJson(".claude-plugin", "mcp.json").mcpServers]) expect(Object.keys(servers)).toEqual(["synth-agent-flow"]);
+  });
+
   it("the MCP server starts from the plugin folder under an antigravity actor", () => {
-    expect(readJson("mcp_config.json").mcpServers["agent-flow"]).toEqual({
+    expect(readJson("mcp_config.json").mcpServers["synth-agent-flow"]).toEqual({
       command: "node",
       args: ["${PLUGIN_ROOT}/scripts/af.mjs", "mcp", "--actor", "antigravity:mcp"],
     });
