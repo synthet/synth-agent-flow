@@ -35,7 +35,7 @@ const BEGIN = "<!-- BEGIN AGENT-FLOW -->";
 const SERVER = "synth-agent-flow";
 const OLD_SERVER = "agent-flow";
 /** Edits stay additive: an entry with the older name is kept, because permission rules can name it, and it gets no second one beside it. */
-const RENAME_HINT = `already registered as ${OLD_SERVER}; rename that entry to ${SERVER}, and the permission rules that name its tools`;
+const RENAME_HINT = `already registered as ${OLD_SERVER}; rename that entry with its sub-tables to ${SERVER}, and the permission rules that name its tools`;
 
 function assetRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
