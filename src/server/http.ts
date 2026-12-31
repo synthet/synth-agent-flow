@@ -559,14 +559,15 @@ export function startServer(ws: Workspace | null, opts: ServeOptions = {}): Prom
           action = s(body.action) as Action;
           if (!ACTIONS.includes(action)) throw new FlowError("INVALID_ARGUMENT", `unknown action ${String(body.action)}`);
         }
-        const t = await applyAction(mws, id, action, actor, {
+        const done = await applyAction(mws, id, action, actor, {
           reason: s(body.reason),
           unblockCondition: s(body.unblock_condition),
           force: body.force === true,
           skipDod: body.skip_dod === true,
           cwd: mws.paths.root,
+          serverCwd: true,
         });
-        return send(res, 200, { action, ticket: t });
+        return send(res, 200, { action, ...done });
       }
       case "comments":
         return send(res, 201, store.comment(id, (s(body.kind) ?? "note") as never, String(body.body ?? ""), actor));

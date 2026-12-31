@@ -23,7 +23,7 @@ backlog → ready → claimed → in_progress → review → done   (+ blocked, 
   (test output, command, file:line). Unknown never counts as a pass. Only the owner can waive a criterion (verdict Waived),
   through \`flow_human_action {action:"ac_verdict"}\`; a waived criterion needs no reviewer verdict.
 - Before \`submit\`: write a **handoff** note (\`flow_comment {kind:"handoff"}\`): what changed, decisions and why, what's left, gotchas.
-- \`submit\` runs the project's Definition-of-Done commands and refuses on red.
+- \`submit\` runs the project's Definition-of-Done commands in the worktree that has the ticket's branch checked out, and refuses on red.
 - \`approve\` is done by someone who did not work on the ticket. An agent approver must record its own Verified verdict on every
   criterion. For your own ticket, call \`flow_review_brief {id}\` and hand its \`prompt\` to a fresh subagent (Claude Code:
   task:reviewer); it acts with \`actor: <reviewer>\`. Swarm review or a human can approve too. Rejections send the ticket back;

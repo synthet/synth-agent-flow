@@ -3,6 +3,8 @@ import { runShell, tail } from "./proc.js";
 export interface DodResult {
   passed: boolean;
   summary: string;
+  /** The folder the commands ran in. For the caller only: never record it, a machine path must not leave this PC. */
+  dir: string;
   results: Array<{ command: string; code: number; ms: number; output: string }>;
 }
 
@@ -25,5 +27,5 @@ export async function runDod(commands: string[], cwd: string, timeoutMs: number)
         )
         .join("\n")
     : "no DoD commands configured";
-  return { passed, summary, results };
+  return { passed, summary, dir: cwd, results };
 }

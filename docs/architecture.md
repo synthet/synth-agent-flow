@@ -67,6 +67,8 @@ A single transition table decides which actions are legal from which statuses. S
 | reject | reason required; `rework_count++`; at `maxAttempts` the ticket goes to `blocked` with `needs-human`; a human `unblock`, or closing the ticket, drops the label |
 | force | only `human:` and `system:` actors |
 
+Submit runs the Definition of Done in the worktree that has the ticket's branch checked out, whichever folder the call came from, and the result names that folder (`dod.dir`). If that worktree's folder is gone, submit refuses and names it. If no worktree has the branch, the CLI uses the folder it was called from; MCP and the dashboard refuse, because their folder is only where the server was started. The event log records the result without the folder.
+
 Actor kinds come from the actor prefix: `human:…`, `system:…`, and anything else (`claude:…`, `codex:…`) is an agent.
 
 ## Audit chain

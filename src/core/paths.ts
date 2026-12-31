@@ -94,6 +94,18 @@ export function currentBranch(cwd: string = process.cwd()): string | null {
   return b && b !== "HEAD" ? b : null;
 }
 
+/** Every worktree of the repository that contains `cwd`, the main one included. Git still lists one whose folder is gone. */
+export function worktrees(cwd: string): Array<{ dir: string; branch: string | null; exists: boolean }> {
+  const out = git(cwd, ["worktree", "list", "--porcelain"]);
+  if (!out) return [];
+  return out.split(/\r?\n\r?\n/).flatMap((entry) => {
+    const dir = /^worktree (.+)$/m.exec(entry)?.[1];
+    if (!dir) return [];
+    // `.git`, not the folder alone: an unrelated folder can have taken the place of a removed worktree.
+    return [{ dir, branch: /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1] ?? null, exists: existsSync(path.join(dir, ".git")) }];
+  });
+}
+
 export function worktreeTop(cwd: string = process.cwd()): string | null {
   return git(cwd, ["rev-parse", "--show-toplevel"]);
 }

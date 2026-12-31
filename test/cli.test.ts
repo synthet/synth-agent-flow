@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { main } from "../src/cli/main.js";
-import { tempDir } from "./helpers.js";
+import { samePath } from "../src/core/paths.js";
+import { dodRanIn, projectWithDod, tempDir } from "./helpers.js";
 
 const BIN = path.join(__dirname, "..", "bin", "agent-flow.js");
 
@@ -40,6 +41,55 @@ describe("cli", () => {
     await af(dir, ["ac", "verify", id, "AC-1", "--evidence", "ci green"], "codex:reviewer");
     expect((await af(dir, ["approve", id, "--json"], "codex:reviewer")).json().status).toBe("done");
     expect((await af(dir, ["audit", "verify", "--json"])).json().ok).toBe(true);
+  });
+
+  describe("submit picks the folder for the Definition of Done", () => {
+    async function claimed() {
+      const project = projectWithDod();
+      const id = (await af(project.main, ["create", "In a worktree", "--ready", "--json"])).json().id as string;
+      const branch = (await af(project.main, ["claim", id, "--json"], "claude:a")).json().branch as string;
+      await af(project.main, ["note", id, "--handoff", "done"], "claude:a");
+      return { ...project, id, branch };
+    }
+
+    it("called inside the ticket's worktree, also from a subfolder: runs in its top folder and says so", async () => {
+      const t = await claimed();
+      const linked = t.worktree(t.branch);
+      const sub = path.join(linked, "src");
+      mkdirSync(sub);
+      const res = await af(sub, ["submit"], "claude:a");
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain(`ran in `);
+      expect({ linked: dodRanIn(linked), sub: dodRanIn(sub), main: dodRanIn(t.main) }).toEqual({ linked: true, sub: false, main: false });
+    });
+
+    it("called from another checkout: runs in the ticket's worktree", async () => {
+      const t = await claimed();
+      const linked = t.worktree(t.branch);
+      const res = (await af(t.main, ["submit", t.id, "--json"], "claude:a")).json();
+      expect(res.ticket.status).toBe("review");
+      expect(samePath(res.dod.dir, linked)).toBe(true);
+      expect(dodRanIn(t.main)).toBe(false);
+    });
+
+    it("no worktree has the branch: the folder the caller chose still counts", async () => {
+      const t = await claimed();
+      const own = t.worktree("my-own-name");
+      const res = (await af(own, ["submit", t.id, "--json"], "claude:a")).json();
+      expect(samePath(res.dod.dir, own)).toBe(true);
+      expect({ own: dodRanIn(own), main: dodRanIn(t.main) }).toEqual({ own: true, main: false });
+    });
+
+    it("the ticket's worktree is gone: refuses and names it", async () => {
+      const t = await claimed();
+      const linked = t.worktree(t.branch);
+      const real = realpathSync.native(linked); // git names the real path, and a deleted folder can't be resolved any more
+      rmSync(linked, { recursive: true, force: true });
+      const res = await af(t.main, ["submit", t.id, "--json"], "claude:a");
+      expect(res.code).toBe(2);
+      expect(samePath(res.json().error.details.dir, real)).toBe(true);
+      expect(dodRanIn(t.main)).toBe(false);
+    });
   });
 
   it("import names a ticket that lost its external_key, and the links that went with it", async () => {

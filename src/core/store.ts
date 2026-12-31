@@ -103,8 +103,11 @@ export interface TransitionOptions {
   unblockCondition?: string;
   /** Bypass owner / handoff / AC gates (humans and `system:` actors only). */
   force?: boolean;
-  /** Evidence that DoD passed (filled in by the caller that ran the commands). */
-  dod?: { passed: boolean; summary: string };
+  /**
+   * Evidence that DoD passed (filled in by the caller that ran the commands). `dir` is named in a refusal and never
+   * recorded: events can leave this PC (Jev), a machine path must not.
+   */
+  dod?: { passed: boolean; summary: string; dir?: string };
   /** The user approved this action for an agent (see HumanApproval). */
   humanApproval?: HumanApproval;
 }
@@ -1064,7 +1067,7 @@ export class FlowStore {
             });
           }
           if (!force) this.checkSubmitGates(t, opts);
-          if (opts.dod) payload.dod = opts.dod;
+          if (opts.dod) payload.dod = { passed: opts.dod.passed, summary: opts.dod.summary };
           sets.lease_until = null;
           if (action === "close") sets.closed_at = now;
           break;
@@ -1178,7 +1181,9 @@ export class FlowStore {
 
   private checkSubmitGates(t: Ticket, opts: TransitionOptions): void {
     if (opts.dod && !opts.dod.passed) {
-      throw new FlowError("GATE_FAILED", `Definition of Done failed:\n${opts.dod.summary}`, {
+      const { dir, summary } = opts.dod;
+      throw new FlowError("GATE_FAILED", `Definition of Done failed${dir ? ` in ${dir}` : ""}:\n${summary}`, {
+        ...(dir ? { details: { dir } } : {}),
         nextSteps: ["fix the failures, then submit again"],
       });
     }
