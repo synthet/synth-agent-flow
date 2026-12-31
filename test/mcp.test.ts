@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createFlowMcpServer, TOOL_NAMES } from "../src/mcp/server.js";
 import { mcpStep } from "../src/mcp/steps.js";
@@ -15,9 +15,9 @@ import { primeContext } from "../src/core/context.js";
 import { defaultConfig } from "../src/core/config.js";
 import { FlowStore } from "../src/core/store.js";
 import type { FlowError } from "../src/core/errors.js";
-import { flowPaths } from "../src/core/paths.js";
+import { flowPaths, samePath } from "../src/core/paths.js";
 import { initWorkspace } from "../src/core/workspace.js";
-import { tempDir } from "./helpers.js";
+import { dodRanIn, projectWithDod, tempDir } from "./helpers.js";
 
 async function connect(actor: string | null = "claude:mcp-test") {
   const store = FlowStore.open(":memory:", { config: defaultConfig() });
@@ -157,6 +157,100 @@ describe("mcp server", () => {
     expect(JSON.parse(claim.content[0].text)).toMatchObject({ id, owner: "claude:stdio", status: "claimed" });
     await client.close();
   }, 30000);
+});
+
+describe("submit runs the Definition of Done where the ticket's branch is checked out", () => {
+  const open: Array<() => unknown> = [];
+  afterEach(async () => {
+    for (const close of open.splice(0).reverse()) await close();
+  });
+
+  /** An MCP server started in the main checkout, and a claimed ticket with its handoff written: only submit is left. */
+  async function readyToSubmit(dod?: string[]) {
+    const project = projectWithDod(dod);
+    const flow = createFlowMcpServer({ cwd: project.main, actor: "claude:mcp-test" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1" });
+    await Promise.all([flow.server.connect(a), client.connect(b)]);
+    open.push(() => flow.close(), () => client.close());
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean };
+      return { isError: !!res.isError, data: JSON.parse(res.content[0].text) };
+    };
+    const { id } = (await call("flow_create", { title: "Work in a worktree", ready: true })).data;
+    const branch = (await call("flow_claim", { id })).data.branch as string;
+    await call("flow_comment", { id, kind: "handoff", body: "done" });
+    const submit = () => call("flow_transition", { id, action: "submit" });
+    const status = async () => (await call("flow_get", { id })).data.status;
+    return { ...project, call, id, branch, submit, status };
+  }
+
+  it("a linked worktree has the branch: runs there, not in the server's folder, and names it", async () => {
+    const t = await readyToSubmit();
+    const linked = t.worktree(t.branch);
+    const res = await t.submit();
+    expect(res.isError).toBe(false);
+    expect({ linked: dodRanIn(linked), main: dodRanIn(t.main) }).toEqual({ linked: true, main: false });
+    expect(res.data.status).toBe("review"); // the ticket's own fields stay at the top level
+    expect(res.data.dod.passed).toBe(true);
+    expect(samePath(res.data.dod.dir, linked)).toBe(true);
+  });
+
+  it("the main checkout has the branch: runs there", async () => {
+    const t = await readyToSubmit();
+    t.git("switch", "-q", "-c", t.branch);
+    const other = t.worktree("other");
+    const res = await t.submit();
+    expect(res.data.status).toBe("review");
+    expect({ other: dodRanIn(other), main: dodRanIn(t.main) }).toEqual({ other: false, main: true });
+    expect(samePath(res.data.dod.dir, t.main)).toBe(true);
+  });
+
+  it("no worktree has the branch: refuses instead of testing the server's folder", async () => {
+    const t = await readyToSubmit();
+    const res = await t.submit();
+    expect(res.data.error.code).toBe("GATE_FAILED");
+    expect(res.data.error.message).toContain(t.branch);
+    // A step that maps to flow_transition would send the agent straight back to the call that refused.
+    expect(res.data.error.next_steps.join("\n")).toContain(`agent-flow -C <folder> submit ${t.id}`);
+    expect(dodRanIn(t.main)).toBe(false);
+    expect(await t.status()).toBe("claimed");
+  });
+
+  it("the worktree's folder is gone: refuses and names that folder", async () => {
+    const t = await readyToSubmit();
+    const linked = t.worktree(t.branch);
+    rmSync(linked, { recursive: true, force: true });
+    const res = await t.submit();
+    expect(res.data.error.code).toBe("GATE_FAILED");
+    expect(res.data.error.message).toContain(path.basename(linked));
+    expect(res.data.error.message).toContain("no longer exists");
+    expect(dodRanIn(t.main)).toBe(false);
+    expect(await t.status()).toBe("claimed");
+  });
+
+  it("a failing run names the folder, and skip_dod needs none", async () => {
+    const t = await readyToSubmit(["exit 3"]);
+    const linked = t.worktree(t.branch);
+    const res = await t.submit();
+    expect(res.data.error.code).toBe("GATE_FAILED");
+    expect(res.data.error.message).toContain("exit 3");
+    expect(samePath(res.data.error.details.dir, linked)).toBe(true);
+    rmSync(linked, { recursive: true, force: true });
+    const skipped = await t.call("flow_transition", { id: t.id, action: "submit", skip_dod: true });
+    expect(skipped.data.status).toBe("review");
+    expect(skipped.data.dod).toBeNull();
+  });
+
+  it("the event log keeps the result without the folder: it can leave this PC, a machine path must not", async () => {
+    const t = await readyToSubmit();
+    const linked = t.worktree(t.branch);
+    await t.submit();
+    const events = (await t.call("flow_events", { ticket_id: t.id })).data as Array<{ action: string; payload: Record<string, unknown> }>;
+    const { payload } = events.find((e) => e.action === "ticket.submitted")!;
+    expect(Object.keys(payload.dod as object).sort()).toEqual(["passed", "summary"]);
+    expect(JSON.stringify(payload)).not.toContain(path.basename(path.dirname(linked)));
+  });
 });
 
 describe("mcp next steps name flow_* calls, not CLI commands", () => {

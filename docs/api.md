@@ -43,7 +43,7 @@ When a lifecycle or detail command gets no `<id>`, it uses the ticket bound to t
 | `flow_claim` | write | `id? \| next: true, label?, epic?, skills?, lease_minutes?, actor?` |
 | `flow_heartbeat` | write | `id, lease_minutes?, actor?` |
 | `flow_release` | write | `id, reason?, actor?` |
-| `flow_transition` | write | `id, action: start\|block\|unblock\|submit\|approve\|reject\|close\|promote\|demote, reason?, unblock_condition?, skip_dod?, actor?` |
+| `flow_transition` | write | `id, action: start\|block\|unblock\|submit\|approve\|reject\|close\|promote\|demote, reason?, unblock_condition?, skip_dod?, actor?` → ticket. `submit` adds `dod: {passed, summary, dir}`, where `dir` is the folder the Definition of Done ran in (`null` when it did not run); see [where it runs](architecture.md#lifecycle-rules-srccorestatests). |
 | `flow_comment` | write | `id, body, kind: note\|handoff\|review, actor?` |
 | `flow_ac` | write | `id, op: add\|verify, ac_id?, text?, verdict?, evidence?, actor?` |
 | `flow_review_brief` | write | `id, harness?, actor?` → `{reviewer, prompt, commands, …}` for a ticket in review: hand `prompt` to an independent subagent, which acts as `reviewer`. Records `review.requested`. |
@@ -84,7 +84,7 @@ Per-project routes:
 | GET | `/api/stream` | SSE `event: flow` per audit event; tails each project's DB, so CLI and agent writes appear live |
 | POST | `/api/tickets` | create (`ready: true` for the queue) |
 | PATCH | `/api/tickets/:id` | edit (`expected_version` supported) |
-| POST | `/api/tickets/:id/transition` | `{action, reason?, unblock_condition?, force?, skip_dod?}` |
+| POST | `/api/tickets/:id/transition` | `{action, reason?, unblock_condition?, force?, skip_dod?}` → `{action, ticket}`, plus `dod: {passed, summary, dir}` for a submit |
 | POST | `/api/tickets/:id/move` | `{to: status}`: a board drag, mapped to the single legal action |
 | POST | `/api/tickets/:id/comments` · `/ac` · `/deps` | |
 | POST | `/hooks/github[/:workspace]` | GitHub webhook (`pull_request`, `pull_request_review`). HMAC with `$AGENT_FLOW_GITHUB_SECRET`. Only when that workspace has `github.enabled` set. |

@@ -5,7 +5,8 @@ import path from "node:path";
 import { readRegistry, registerWorkspace } from "../src/core/registry.js";
 import { initWorkspace, openWorkspace, type Workspace } from "../src/core/workspace.js";
 import { startServer, type RunningServer } from "../src/server/http.js";
-import { tempDir } from "./helpers.js";
+import { samePath } from "../src/core/paths.js";
+import { dodRanIn, projectWithDod, tempDir } from "./helpers.js";
 
 let server: RunningServer | null = null;
 let ws: Workspace | null = null;
@@ -17,10 +18,12 @@ afterEach(async () => {
   ws = null;
 });
 
-async function boot() {
-  const dir = tempDir("af-srv-");
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-  initWorkspace(dir);
+async function boot(existing?: string) {
+  const dir = existing ?? tempDir("af-srv-");
+  if (!existing) {
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    initWorkspace(dir);
+  }
   ws = openWorkspace(dir);
   server = await startServer(ws, { port: 0, actor: "human:tester", pollMs: 50, registry: path.join(tempDir("af-srv-reg-"), "workspaces.json") });
   const base = server.url.replace(/\/$/, "");
@@ -108,6 +111,22 @@ describe("http server", () => {
     expect(gated.json.error.code).toBe("GATE_FAILED");
     const board = (await call("GET", "/api/board", undefined, false)).json;
     expect(board.columns.find((c: any) => c.status === "claimed").tickets[0].id).toBe(t.id);
+  });
+
+  it("a submit runs the Definition of Done in the ticket's worktree, never in the project folder by default", async () => {
+    const project = projectWithDod();
+    const { call } = await boot(project.main);
+    const t = (await call("POST", "/api/tickets", { title: "From a worktree", ready: true })).json;
+    const { branch } = (await call("POST", `/api/tickets/${t.id}/move`, { to: "claimed" })).json.ticket;
+    await call("POST", `/api/tickets/${t.id}/comments`, { kind: "handoff", body: "done" });
+    const refused = await call("POST", `/api/tickets/${t.id}/move`, { to: "review" });
+    expect(refused.status).toBe(422);
+    expect(refused.json.error.message).toContain(branch);
+    const linked = project.worktree(branch);
+    const res = await call("POST", `/api/tickets/${t.id}/move`, { to: "review" });
+    expect(res.json).toMatchObject({ action: "submit", ticket: { status: "review" }, dod: { passed: true } });
+    expect(samePath(res.json.dod.dir, linked)).toBe(true);
+    expect({ linked: dodRanIn(linked), main: dodRanIn(project.main) }).toEqual({ linked: true, main: false });
   });
 
   it("streams events over SSE, including writes made by other processes", async () => {

@@ -4,6 +4,7 @@ import { primeContext } from "../../core/context.js";
 import { FlowError } from "../../core/errors.js";
 import { currentBranch, resolveRoot, worktreeTop } from "../../core/paths.js";
 import { applyAction, branchFor, checkDod, claimTicket, submitTicket } from "../../core/service.js";
+import type { DodResult } from "../../core/dod.js";
 import type { Action } from "../../core/states.js";
 import { currentHost, STATUSES, type Status } from "../../core/config.js";
 import { loadPrivateWords, privateWordsNotice } from "../../core/private-words.js";
@@ -48,6 +49,9 @@ function ticketArg(ctx: CommandCtx, index = 0): string {
   });
 }
 
+/** A DoD result for the terminal, with the folder it ran in. */
+const dodText = (d: DodResult) => (d.results.length ? `${d.summary}\nran in ${d.dir}` : d.summary);
+
 const lifecycle = (name: Action, summary: string, extra: Partial<Parameters<typeof register>[0]> = {}) => ({
   name,
   group: "lifecycle",
@@ -61,7 +65,7 @@ const lifecycle = (name: Action, summary: string, extra: Partial<Parameters<type
   async run(ctx: CommandCtx) {
     const ws = ctx.ws();
     const id = ticketArg(ctx);
-    const t = await applyAction(ws, id, name, ctx.actor, {
+    const { ticket: t } = await applyAction(ws, id, name, ctx.actor, {
       reason: str(ctx.values.reason),
       unblockCondition: str(ctx.values.until),
       force: bool(ctx.values.force),
@@ -326,7 +330,7 @@ register(
           cwd: ctx.cwd,
         });
         const jevLine = !jev ? "" : "error" in jev ? `\nJev review failed (submit kept): ${jev.error}` : `\nJev review (advisory): ${jev.verdict}`;
-        ctx.print({ ticket, dod, ...(jev ? { jev } : {}) }, () => `${dod ? `${dod.summary}\n` : ""}Submitted for review: ${ticketRow(ticket)}${jevLine}`);
+        ctx.print({ ticket, dod, ...(jev ? { jev } : {}) }, () => `${dod ? `${dodText(dod)}\n` : ""}Submitted for review: ${ticketRow(ticket)}${jevLine}`);
       } catch (err) {
         throw err;
       }
@@ -527,7 +531,7 @@ register(
     usage: "dod",
     async run(ctx) {
       const res = await checkDod(ctx.ws(), ctx.cwd);
-      ctx.print(res, res.summary);
+      ctx.print(res, dodText(res));
       return res.passed ? 0 : 2;
     },
   },

@@ -362,7 +362,7 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
     {
       title: "Lifecycle transition",
       description:
-        "start | block (reason + unblock_condition) | unblock | submit (runs DoD; needs a handoff note) | approve (needs all AC Verified; not by the owner) | " +
+        "start | block (reason + unblock_condition) | unblock | submit (runs the DoD in the worktree that has the ticket's branch and returns it as dod.dir; needs a handoff note) | approve (needs all AC Verified; not by the owner) | " +
         "reject (reason) | close (only without review gate) | promote (backlog→ready) | demote.",
       inputSchema: {
         id,
@@ -374,14 +374,16 @@ export function createFlowMcpServer(opts: FlowMcpOptions = {}): { server: McpSer
       },
       annotations: WRITE,
     },
-    wrap((a) =>
-      applyAction(workspace(), a.id, a.action as Action, who(a.actor), {
+    wrap(async (a) => {
+      const { ticket, ...submitted } = await applyAction(workspace(), a.id, a.action as Action, who(a.actor), {
         reason: a.reason,
         unblockCondition: a.unblock_condition,
         skipDod: a.skip_dod,
         cwd,
-      }),
-    ),
+        serverCwd: true,
+      });
+      return { ...ticket, ...submitted };
+    }),
   );
 
   server.registerTool(
