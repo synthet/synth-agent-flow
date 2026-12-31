@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { main } from "../src/cli/main.js";
 import { samePath } from "../src/core/paths.js";
@@ -83,10 +83,11 @@ describe("cli", () => {
     it("the ticket's worktree is gone: refuses and names it", async () => {
       const t = await claimed();
       const linked = t.worktree(t.branch);
+      const real = realpathSync.native(linked); // git names the real path, and a deleted folder can't be resolved any more
       rmSync(linked, { recursive: true, force: true });
       const res = await af(t.main, ["submit", t.id, "--json"], "claude:a");
       expect(res.code).toBe(2);
-      expect(samePath(res.json().error.details.dir, linked)).toBe(true);
+      expect(samePath(res.json().error.details.dir, real)).toBe(true);
       expect(dodRanIn(t.main)).toBe(false);
     });
   });
