@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agent-flow": {
+    "synth-agent-flow": {
       "command": "node",
       "args": [
         "${CLAUDE_PLUGIN_ROOT}/scripts/af.mjs",

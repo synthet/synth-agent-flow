@@ -32,6 +32,10 @@ export interface Receipt {
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : null);
 const BEGIN = "<!-- BEGIN AGENT-FLOW -->";
+const SERVER = "synth-agent-flow";
+const OLD_SERVER = "agent-flow";
+/** Edits stay additive: an entry with the older name is kept, because permission rules can name it, and it gets no second one beside it. */
+const RENAME_HINT = `already registered as ${OLD_SERVER}; rename that entry with its sub-tables to ${SERVER}, and the permission rules that name its tools`;
 
 function assetRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +52,7 @@ function cliCommand(): { command: string; args: string[] } {
   return { command: "agent-flow", args: [] };
 }
 
-function jsonMerge(file: string, mutate: (obj: Record<string, unknown>) => boolean, description: string): PlannedEdit {
+function jsonMerge(file: string, mutate: (obj: Record<string, unknown>) => boolean, description: string, unchanged?: (obj: Record<string, unknown>) => string | null): PlannedEdit {
   const before = read(file);
   let obj: Record<string, unknown> = {};
   if (before?.trim()) {
@@ -59,7 +63,8 @@ function jsonMerge(file: string, mutate: (obj: Record<string, unknown>) => boole
     }
   }
   const changed = mutate(obj);
-  return { file, kind: "json-merge", description, next: changed ? `${JSON.stringify(obj, null, 2)}\n` : null };
+  if (!changed) return { file, kind: "json-merge", description: unchanged?.(obj) ?? description, next: null };
+  return { file, kind: "json-merge", description, next: `${JSON.stringify(obj, null, 2)}\n` };
 }
 
 function mcpEntry(cursor = false): Record<string, unknown> {
@@ -69,9 +74,20 @@ function mcpEntry(cursor = false): Record<string, unknown> {
 
 function addMcp(obj: Record<string, unknown>, cursor = false): boolean {
   const servers = (obj.mcpServers ??= {}) as Record<string, unknown>;
-  if (servers["agent-flow"]) return false;
-  servers["agent-flow"] = mcpEntry(cursor);
+  if (servers[SERVER] || servers[OLD_SERVER]) return false;
+  servers[SERVER] = mcpEntry(cursor);
   return true;
+}
+
+function renameHint(obj: Record<string, unknown>): string | null {
+  const servers = obj.mcpServers as Record<string, unknown>;
+  return servers[SERVER] ? null : RENAME_HINT;
+}
+
+/** The name of our server in a Codex config: its table header, with or without quotes. */
+function codexServer(toml: string): string | undefined {
+  const names = [...toml.matchAll(/^[ \t]*\[mcp_servers\.(["']?)((?:synth-)?agent-flow)\1\]/gm)].map((m) => m[2]);
+  return names.includes(SERVER) ? SERVER : names[0];
 }
 
 const HOOKS: Array<[string, string, string | null, number]> = [
@@ -122,23 +138,24 @@ export function planInstall(opts: { harness: Harness; scope: Scope; root: string
   const edits: PlannedEdit[] = [];
   if (opts.harness === "claude") {
     if (opts.scope === "project") {
-      edits.push(jsonMerge(path.join(opts.root, ".mcp.json"), (o) => addMcp(o), "register the agent-flow MCP server"));
+      edits.push(jsonMerge(path.join(opts.root, ".mcp.json"), (o) => addMcp(o), "register the agent-flow MCP server", renameHint));
       if (opts.hooks !== false) edits.push(jsonMerge(path.join(opts.root, ".claude", "settings.json"), (o) => addHooks(o, !!opts.statusline), "agent-flow hooks (context, safety, loop)"));
       edits.push(blockAppend(path.join(opts.root, "CLAUDE.md"), claudeBlock, "agent-flow working rules"));
     } else {
-      edits.push(jsonMerge(path.join(home, ".claude.json"), (o) => addMcp(o), "register the agent-flow MCP server (user)"));
+      edits.push(jsonMerge(path.join(home, ".claude.json"), (o) => addMcp(o), "register the agent-flow MCP server (user)", renameHint));
       if (opts.hooks !== false) edits.push(jsonMerge(path.join(home, ".claude", "settings.json"), (o) => addHooks(o, opts.statusline !== false), "agent-flow hooks (user)"));
     }
   } else if (opts.harness === "cursor") {
     const dir = opts.scope === "project" ? path.join(opts.root, ".cursor") : path.join(home, ".cursor");
-    edits.push(jsonMerge(path.join(dir, "mcp.json"), (o) => addMcp(o, true), "register the agent-flow MCP server (Cursor)"));
+    edits.push(jsonMerge(path.join(dir, "mcp.json"), (o) => addMcp(o, true), "register the agent-flow MCP server (Cursor)", renameHint));
     if (opts.scope === "project") edits.push(copyIfMissing(path.join(dir, "rules", "agent-flow.mdc"), path.join(assets, "templates", "cursor-rule.mdc"), "Cursor rule"));
   } else if (opts.harness === "codex") {
     const file = path.join(home, ".codex", "config.toml");
     const before = read(file) ?? "";
     const { command, args } = cliCommand();
-    const block = `\n[mcp_servers.agent-flow]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify([...args, "mcp"])}\n`;
-    edits.push({ file, kind: "toml-append", description: "register the agent-flow MCP server (Codex)", next: before.includes("[mcp_servers.agent-flow]") ? null : `${before}${block}` });
+    const existing = codexServer(before);
+    const block = `\n[mcp_servers.${SERVER}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify([...args, "mcp"])}\n`;
+    edits.push({ file, kind: "toml-append", description: existing === OLD_SERVER ? RENAME_HINT : "register the agent-flow MCP server (Codex)", next: existing ? null : `${before}${block}` });
     edits.push(blockAppend(path.join(opts.root, "AGENTS.md"), claudeBlock, "agent-flow working rules"));
   }
   return edits;
